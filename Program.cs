@@ -1,0 +1,709 @@
+﻿using AIChatBotSimple;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Configuration;
+using System.Collections.Concurrent;
+using System.Text;
+using Telegram.Bot;
+using Telegram.Bot.Types;
+using Telegram.Bot.Types.Enums;
+using Telegram.Bot.Types.ReplyMarkups;
+using static AIChatBotSimple.UniversalAiService;
+using static System.Net.Mime.MediaTypeNames;
+
+
+var config = new ConfigurationBuilder()
+    .SetBasePath(AppDomain.CurrentDomain.BaseDirectory)
+    .AddJsonFile("appsettings.json", optional: false, reloadOnChange: true)
+    .Build();
+
+string token = config["BotSettings:TelegramToken"]!;
+
+
+string defaultProvider = config["AIProviders:DefaultProvider"]!;
+
+string tavilyServiceUrl = config["BotSettings:Tavily_URL"]!;
+string tavilyApiKey = config["BotSettings:Tavily_API_KEY"]!;
+
+const string buttonClearText = "🧹 Очистить историю чата";
+const string buttonClearCode = "clear_memory";
+const string buttonInfoText = "ℹ️ Справка";
+const string buttonInfoCode = "help_info";
+const string buttonSelectProviderText = "🧠 Выбрать провайдера";
+const string buttonSelectModelsText = "🚀 Выбрать модель";
+const string buttonBackText = "⬅️ Назад";
+
+const int limitPerMessage = 4000;
+const int maxPartsMessage = 3;
+
+int maxTurns = int.TryParse(config["BotSettings:MaxTurns"], out int historyLength) ? historyLength : 10; // Максимальное количество комплектов сообщений в истории чата
+
+int idleMinutes = int.TryParse(config["BotSettings:SessionIdleMinutes"], out int im) ? im : 30;
+int maxSessions = int.TryParse(config["BotSettings:MaxSessions"], out int ms) ? ms : 1000;
+
+var providerSections = config.GetSection("AIProviders:AIServiceProviders").GetChildren();
+var providersList = new List<AIServiceProvider>();
+
+
+foreach (var section in providerSections)
+{
+    // 2. Читаем ClassName, чтобы понять, какой тип создавать
+    string? className = section["ClassName"];
+
+    // 3. Создаем конкретного наследника и просим .NET заполнить ВСЕ его свойства (включая Models)
+    AIServiceProvider? provider = className switch
+    {
+        "OllamaApiClient" => section.Get<AIOllamaProvider>(),
+        "OpenAIClient" => section.Get<AIOpenAIProvider>(),
+        _ => section.Get<AIOpenAIProvider>() // Дефолтный вариант
+    };
+    if (provider != null)
+    {
+        if (provider.Models.Count > 0)
+        {
+            var model = provider.Models.FirstOrDefault(m => m.ModelID == provider.DefaultModel);
+            provider.SelectedModel = model ?? provider.Models[0];
+        }
+        provider.KeyboardModelSelect?.AddNewRow(new KeyboardButton(buttonBackText));
+        providersList.Add(provider);
+    }
+}
+
+ReplyKeyboardMarkup mainKeyboard = new ReplyKeyboardMarkup(new[]
+{
+    // Один ряд кнопок (массив из объектов KeyboardButton)
+    new[]
+    {
+        new KeyboardButton(buttonClearText),
+        new KeyboardButton(buttonInfoText),
+        new KeyboardButton(buttonSelectProviderText),
+        new KeyboardButton(buttonSelectModelsText)
+    }
+})
+{
+    // Важные настройки для удобства пользователя:
+    ResizeKeyboard = true,       // Кнопки станут маленькими и аккуратными, а не на пол-экрана
+    InputFieldPlaceholder = "Спросите меня о чем-нибудь...", // Подсказка в поле ввода
+    OneTimeKeyboard = false // Клавиатура будет оставаться на экране, пока пользователь не закроет её вручную
+};
+
+List<List<KeyboardButton>> rows = new List<List<KeyboardButton>>();
+int i = 0;
+List<KeyboardButton> row = new List<KeyboardButton>();
+foreach (var provider in providersList)
+{
+    row.Add(new KeyboardButton(provider.Description));
+    if (++i % 2 == 0)
+    {
+        rows.Add(row);
+        row = new List<KeyboardButton>();
+    }
+}
+if (row.Count > 0)
+    rows.Add(row);
+rows.Add(new List<KeyboardButton> { new KeyboardButton(buttonBackText) });
+
+ReplyKeyboardMarkup providerKeyboard = new ReplyKeyboardMarkup(rows)
+{
+    // Важные настройки для удобства пользователя:
+    ResizeKeyboard = true,       // Кнопки станут маленькими и аккуратными, а не на пол-экрана
+    InputFieldPlaceholder = "Спросите меня о чем-нибудь...", // Подсказка в поле ввода
+    OneTimeKeyboard = false // Клавиатура будет оставаться на экране, пока пользователь не закроет её вручную
+};
+
+// Регистрируем наш класс с инструментами
+var searchToolInstance = new WebSearchTool(tavilyServiceUrl, tavilyApiKey);
+AIFunction searchFunction = AIFunctionFactory.Create(searchToolInstance.SearchTheWebAsync);
+
+// Настраиваем опции чата и передаем туда наш инструмент
+ChatOptions chatOptions = new ChatOptions
+{
+    Tools = new List<AITool> { searchFunction }
+};
+
+// 2. Инициализация Telegram-бота (вставьте СВОЙ токен от BotFather)
+var botClient = new TelegramBotClient(token);
+
+using var cts = new CancellationTokenSource();
+
+Console.WriteLine($"Бот {botClient.GetMe().Result.FirstName} успешно запущен!");
+
+var defaultProviderInstance =
+    providersList.FirstOrDefault(p => p.Name == defaultProvider) ?? providersList[0];
+
+//var sessions = new SessionStore(() => new AIServiceProvider(defaultProviderInstance));
+var sessions = new SessionStore(() => CloneProvider(defaultProviderInstance), TimeSpan.FromMinutes(idleMinutes));
+
+//Фоновый обход
+var sweeper = Task.Run(async () =>
+{
+    var sweepPeriod = TimeSpan.FromMinutes(Math.Max(1, idleMinutes / 2.0));
+    using var timer = new PeriodicTimer(sweepPeriod);
+    try
+    {
+        while (await timer.WaitForNextTickAsync(cts.Token))
+        {
+            sessions.Sweep();
+            sessions.TrimTo(maxSessions);
+        }
+    }
+    catch (OperationCanceledException) { }
+});
+
+// StartReceiving запускает бесконечный цикл прослушивания сообщений
+botClient.StartReceiving(
+    updateHandler: (bot, update, ct) => Task.Run(() => HandleUpdateAsync(bot, update, ct), cts.Token),
+    errorHandler: HandleErrorAsync,
+    receiverOptions: new() { AllowedUpdates = Array.Empty<UpdateType>() },
+    cancellationToken: cts.Token
+);
+
+// Код будет работать, пока вы не нажмете Enter в консоли
+Console.ReadLine();
+cts.Cancel();
+
+// Функция обработки входящих сообщений
+async Task HandleUpdateAsync(ITelegramBotClient bot, Update update, CancellationToken ct)
+{
+    if (!TryResolveChat(update, out long chatId, out Telegram.Bot.Types.Message? message)) return;
+
+    try
+    {
+        await sessions.RunAsync(chatId, s => ProcessUpdateAsync(bot, update, message, s, ct), ct);
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+}
+
+async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? message, ChatSession session, CancellationToken ct)
+{
+    //если пользователь пишет впервые, создаем для него новый клиент
+    if(session.TakeFresh())
+    {
+        session.Provider.OnSelect();
+        // Отправляем сообщение вместе с клавиатурой
+        await bot.SendMessage(
+            chatId: session.ChatId,
+            text: "Привет! Я твой ИИ-помощник. Меню управления доступно ниже👇",
+            replyMarkup: mainKeyboard,
+            cancellationToken: ct
+        );
+    }
+
+    // Работаем с текстовыми сообщениями и Photo
+    if (message != null)
+    {
+        string? messagetext = message.Text;
+
+        if (messagetext != null)
+        {
+            Console.WriteLine($"Получено сообщение от {session.ChatId}: {messagetext}");
+            // ПЕРЕХВАТЫВАЕМ КОМАНДЫ ИЗ КНОПОК
+            switch (messagetext)
+            {
+                case buttonClearText:
+                    await ClearChatHistoryAsync(bot, session, ct);
+                    return;
+                case buttonInfoText:
+                case "/help":
+                case "/?":
+                    await HelpInfoAsync(bot, session, ct);
+                    return;
+                case "/start":
+                    await bot.SendMessage(
+                        chatId: session.ChatId,
+                        text: "Привет! Я твой ИИ-помощник. Меню управления доступно ниже👇",
+                        replyMarkup: mainKeyboard,
+                        cancellationToken: ct
+                    );
+                    return;
+                case buttonSelectModelsText:
+                    await bot.SendMessage(
+                        chatId: session.ChatId,
+                        text: "модели👇",
+                        replyMarkup: session.Provider?.KeyboardModelSelect,
+                        cancellationToken: ct
+                    );
+                    return;
+
+                case buttonSelectProviderText:
+                    await bot.SendMessage(
+                        chatId: session.ChatId,
+                        text: "провайдеры👇",
+                        replyMarkup: providerKeyboard,
+                        cancellationToken: ct
+                    );
+                    return;
+
+                case buttonBackText:
+                    await bot.SendMessage(
+                        chatId: session.ChatId,
+                        text: "меню👇",
+                        replyMarkup: mainKeyboard,
+                        cancellationToken: ct
+                    );
+                    return;
+
+                default:
+                    foreach (var provider in providersList)
+                    {
+                        if (message.Text == provider.Description)
+                        {
+                            string messageText = "";
+                            try
+                            {
+                                session.Provider = CloneProvider(provider);
+                                session.Provider.OnSelect();
+                                messageText = $"Вы выбрали провайдера: {provider.Description}";
+                            }
+                            catch (Exception ex)
+                            {
+                                messageText = $"Ошибка при выборе провайдера: {ex.Message}";
+                            }
+                            finally
+                            {
+                                await bot.SendMessage(
+                                    chatId: session.ChatId,
+                                    text: messageText,
+                                    replyMarkup: mainKeyboard,
+                                    cancellationToken: ct);
+                            }
+                            return;
+                        }
+                    }
+                    foreach (var model in session.Provider.Models)
+                    {
+                        if (message.Text == model.Description)
+                        {
+                            session.Provider.SelectedModel = model;
+                            await bot.SendMessage(
+                                chatId: session.ChatId,
+                                text: $"Вы выбрали модель: {model.Description} ({model.ModelID})",
+                                replyMarkup: mainKeyboard,
+                                cancellationToken: ct
+                            );
+                            return;
+                        }
+                    }
+                    break; // Если текст не совпал ни с одной командой, продолжаем обработку как обычного сообщения
+            }
+        }
+
+        // --- НАЧАЛО БЛОКА РАБОТЫ С ИЗОБРАЖЕНИЕМ И ТЕКСТОМ ---
+
+        // Переменная для хранения содержимого картинки
+        AIContent? imageContent = null;
+        string userPrompt = message.Text ?? message.Caption ?? "Что на этом изображении?";
+
+        bool hasAttachment = message.Photo is { Length: > 0 } || message.Document != null;
+        if (hasAttachment && !session.Provider.SelectedModel.SupportsImages)
+        {
+            await bot.SendMessage(
+                chatId: session.ChatId,
+                text: "Выбранная модель не принимает изображения и файлы. Выберите другую модель.",
+                cancellationToken: ct);
+            return;
+        }
+
+        if (message.Photo != null && message.Photo.Length > 0)
+        {
+            try
+            {
+                // 1. Берем самое последнее фото из массива (оно имеет максимальное разрешение)
+                var photoSize = message.Photo[^1];
+
+                // 2. Получаем информацию о файле с серверов Telegram
+                var fileInfo = await bot.GetFile(photoSize.FileId, cancellationToken: ct);
+
+                if (fileInfo.FilePath != null)
+                {
+                    Console.WriteLine($"Отправлен файл изображения: {fileInfo.FilePath}");
+                    // 3. Скачиваем файл в поток памяти memoryStream
+                    using var ms = new MemoryStream();
+                    await bot.DownloadFile(fileInfo.FilePath, ms, cancellationToken: ct);
+                    byte[] imageBytes = ms.ToArray();
+
+                    // 4. Формируем AIContent для Microsoft.Extensions.AI
+                    // В зависимости от версии Microsoft.Extensions.AI, структура может слегка отличаться,
+                    // Но базово это DataUri или объект класса ImageContent / DataContent
+                    imageContent = new DataContent(imageBytes, "image/jpeg");
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Ошибка при загрузке фото: {ex.Message}");
+                await bot.SendMessage(session.ChatId, "Не удалось загрузить изображение. Попробуйте еще раз.", cancellationToken: ct);
+                return;
+            }
+        }
+
+        if (message.Document != null)
+        {
+            try
+            {
+                // 1. Получаем информацию о файле с серверов Telegram
+                var fileInfo = await bot.GetFile(message.Document.FileId, cancellationToken: ct);
+
+                if (fileInfo.FilePath != null)
+                {
+                    Console.WriteLine($"Отправлен файл: {fileInfo.FilePath}");
+                    // 2. Скачиваем файл в поток памяти memoryStream
+                    using var ms = new MemoryStream();
+                    await bot.DownloadFile(fileInfo.FilePath, ms, cancellationToken: ct);
+                    byte[] fileBytes = ms.ToArray();
+
+                    // 3. Формируем AIContent для Microsoft.Extensions.AI
+                    // В зависимости от версии Microsoft.Extensions.AI, структура может слегка отличаться,
+                    // Но базово это DataUri или объект класса ImageContent / DataContent
+                    imageContent = new DataContent(fileBytes, message.Document.MimeType);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Ошибка при загрузке файла: {ex.Message}");
+                await bot.SendMessage(session.ChatId, "Не удалось загрузить файл. Попробуйте еще раз.", cancellationToken: ct);
+                return;
+            }
+        }
+
+        // Ограничиваем историю (например, храним последние maxHistoryLength сообщений), чтобы память не переполнялась
+        TrimHistory(session.History, maxTurns);
+
+        try
+        {
+            // Отправляем статус "ИИ печатает...", чтобы пользователь видел активность
+            await bot.SendChatAction(session.ChatId, ChatAction.Typing, cancellationToken: ct);
+
+            // Формируем новое сообщение от пользователя
+            var chatMessageContents = new List<AIContent> { new TextContent(userPrompt) };
+
+            // Если картинка была успешно скачана — прикрепляем её к сообщению
+            if (imageContent != null)
+            {
+                chatMessageContents.Add(imageContent);
+            }
+            var userChatMessage = new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.User, chatMessageContents);
+            session.History.Add(userChatMessage);
+            StripOldAttachments(session.History);
+            // Отправляем запрос в ИИ и ждем ответ
+            ChatResponse? response = null;
+            response = await session.Provider.ChatClient
+                    .SendMessageAsync(session.History, chatOptions, ct);
+            if (response == null)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), ct);
+                response = await session.Provider.ChatClient
+                        .SendMessageAsync(session.History, chatOptions, ct);
+            }
+            if (response == null)
+            {
+                Console.WriteLine($"Ответ для {session.ChatId} не получен");
+
+                await bot.SendMessage(
+                    chatId: session.ChatId,
+                    text: "Модель не дала ответ.",
+                    cancellationToken: ct
+                );
+                return;
+            }
+
+            var toolCall = response?.Messages.FirstOrDefault()?.Contents
+            .OfType<FunctionCallContent>()
+            .FirstOrDefault();
+
+            if (toolCall != null && toolCall.Name == "SearchTheWeb")
+            {
+                // Модель запросила поиск! Достаем поисковый запрос
+                string searchResult = string.Empty;
+                string? searchQuery = toolCall.Arguments?["query"]?.ToString() ?? message.Text;
+                if (string.IsNullOrWhiteSpace(searchQuery))
+                {
+                    await bot.SendMessage(
+                        chatId: session.ChatId,
+                        text: "Модель запросила поиск, но не указала поисковый запрос.",
+                        cancellationToken: ct
+                    );
+                    searchResult = "Модель запросила поиск, но не указала поисковый запрос.";
+                }
+                else
+                {
+                    // Вызываем наш метод вручную
+                    searchResult = await searchToolInstance.SearchTheWebAsync(searchQuery, ct);
+
+                    if (string.IsNullOrWhiteSpace(searchResult))
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(2), ct);
+                        searchResult = await searchToolInstance.SearchTheWebAsync(searchQuery, ct);
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(searchResult))
+                    searchResult = "По вашему запросу ничего не найдено.";
+
+                // Добавляем в историю ответ от инструмента
+                session.History.Add(new Microsoft.Extensions.AI.ChatMessage(
+                    Microsoft.Extensions.AI.ChatRole.Assistant, [toolCall]));
+                session.History.Add(new Microsoft.Extensions.AI.ChatMessage(
+                    Microsoft.Extensions.AI.ChatRole.Tool,
+                    [new Microsoft.Extensions.AI.FunctionResultContent(toolCall.CallId, searchResult)]));
+
+                // Запрос 2: Повторно отправляем историю, чтобы ИИ сформулировал ответ на основе поиска
+                response = await session.Provider.ChatClient
+                    .SendMessageAsync(session.History, chatOptions, ct);
+                if (response == null)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(2), ct);
+                    response = await session.Provider.ChatClient
+                            .SendMessageAsync(session.History, chatOptions, ct);
+                }
+            }
+
+            string aiAnswer = response?.Messages.FirstOrDefault()?.Text ?? "";
+
+            // Добавляем ответ ИИ в историю (только текст, картинку дублировать не нужно)
+            if (aiAnswer.Length > 0)
+            {
+                if (aiAnswer.Length <= limitPerMessage)
+                {
+                    await bot.SendMessage(session.ChatId, aiAnswer, cancellationToken: ct);
+                }
+                else if (aiAnswer.Length <= limitPerMessage * maxPartsMessage)
+                {
+                    var parts = SplitForTelegram(aiAnswer, limitPerMessage).ToList();
+                    for (int p = 0; p < parts.Count; p++)
+                    {
+                        await bot.SendMessage(session.ChatId, parts[p], cancellationToken: ct);
+                        if (p < parts.Count - 1) await Task.Delay(400, ct);
+                    }
+                }
+                else
+                {
+                    using var stream = new MemoryStream(Encoding.UTF8.GetBytes(aiAnswer));
+                    await bot.SendDocument(
+                        session.ChatId,
+                        InputFile.FromStream(stream, "answer.md"),
+                        cancellationToken: ct);
+                }
+                session.History.Add(new Microsoft.Extensions.AI.ChatMessage(
+                    Microsoft.Extensions.AI.ChatRole.Assistant, aiAnswer));
+            }
+            else
+            {
+                Console.WriteLine($"Ответ для {session.ChatId} не получен");
+
+                await bot.SendMessage(
+                    chatId: session.ChatId,
+                    text: "Модель не дала ответ.",
+                    cancellationToken: ct
+                );
+            }
+        }
+        catch (AIException ex)
+        {
+            Console.WriteLine(ex.Message);
+            await bot.SendMessage(
+                chatId: session.ChatId,
+                text: ex.Message,
+                cancellationToken: ct);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка при обработке: {ex.Message}");
+            await bot.SendMessage(
+                chatId: session.ChatId,
+                text: "Произошла ошибка при обращении к ИИ.",
+                cancellationToken: ct);
+        }
+    }
+    else if (update.CallbackQuery is { } callbackQuery)
+    {
+        string command = callbackQuery.Data!; // Получаем тот самый "clear_memory" или "help_info"
+        Console.WriteLine($"Получена команда от {session.ChatId}: {command}");
+
+        try
+        {
+            // Обязательно уведомляем Telegram, что мы приняли нажатие (иначе кнопка будет "виснуть")
+            await bot.AnswerCallbackQuery(callbackQuery.Id, cancellationToken: ct);
+
+            if (command == buttonClearCode)
+            {
+                await ClearChatHistoryAsync(bot, session, ct);
+            }
+            else if (command == buttonInfoCode)
+            {
+                await HelpInfoAsync(bot, session, ct);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка при обработке: {ex.Message}");
+            await bot.SendMessage(
+                chatId: session.ChatId,
+                text: "Произошла ошибка при обращении к ИИ.",
+                cancellationToken: ct);
+        }
+    }
+}
+
+
+// Функция обработки ошибок самого Telegram-бота (например, пропал интернет)
+Task HandleErrorAsync(ITelegramBotClient bot, Exception exception, CancellationToken ct)
+{
+    Console.WriteLine($"Ошибка Telegram API: {exception.Message}");
+    return Task.CompletedTask;
+}
+
+async Task ClearChatHistoryAsync(
+    ITelegramBotClient bot, 
+    ChatSession session, 
+    CancellationToken ct)
+{
+    if (session.History.Count > 1)
+        session.History.RemoveRange(1, session.History.Count - 1);
+
+    Console.WriteLine($"История чата {session.ChatId} сброшена.");
+    await bot.SendMessage(session.ChatId, "🧹 Ваша история чата сброшена.", cancellationToken: ct);
+    return;
+}
+
+async Task HelpInfoAsync(ITelegramBotClient bot, ChatSession session, CancellationToken ct)
+{
+    await bot.SendMessage(session.ChatId, 
+        $"ℹ️ Я — чат-бот на C# (.NET 9), работающий на базе модели {session.Provider.SelectedModel.Description} через {session.Provider.Description}!", 
+        cancellationToken: ct);
+
+    return;
+}
+
+bool TryResolveChat(Update update, out long chatId, out Telegram.Bot.Types.Message? message)
+{
+    message = null;
+    chatId = 0;
+
+    if (update.Message is { } mess &&
+        (mess.Text != null || mess.Photo != null || mess.Document != null))
+    {
+        message = mess;
+        chatId = mess.Chat.Id;
+        return true;
+    }
+
+    if (update.CallbackQuery is { } cb && cb.Message is { } cbMessage)
+    {
+        chatId = cbMessage.Chat.Id;
+        return true;
+    }
+
+    return false;
+}
+
+AIServiceProvider CloneProvider(AIServiceProvider src) => src switch
+{
+    AIOllamaProvider => new AIOllamaProvider
+    {
+        Name = src.Name,
+        Description = src.Description,
+        Endpoint = src.Endpoint,
+        APIKey = src.APIKey,
+        DefaultModel = src.DefaultModel,
+        ClassName = src.ClassName,
+        Models = src.Models.ToList(),
+        KeyboardModelSelect = src.KeyboardModelSelect
+    },
+    _ => new AIOpenAIProvider
+    {
+        Name = src.Name,
+        Description = src.Description,
+        Endpoint = src.Endpoint,
+        APIKey = src.APIKey,
+        DefaultModel = src.DefaultModel,
+        ClassName = src.ClassName,
+        Models = src.Models.ToList(),
+        KeyboardModelSelect = src.KeyboardModelSelect
+    }
+};
+
+// Оставляет системный промпт и последние maxTurns оборотов.
+// Оборот начинается с сообщения User.
+static void TrimHistory(List<ChatMessage> history, int maxTurns)
+{
+    if (maxTurns <= 0 || history.Count <= 1) return;
+
+    // Индексы начал оборотов
+    var turnStarts = new List<int>();
+    for (int i = 1; i < history.Count; i++)
+    {
+        if (history[i].Role == ChatRole.User)
+            turnStarts.Add(i);
+    }
+
+    if (turnStarts.Count <= maxTurns) return;
+
+    // Граница нового начала: первый оборот, который остаётся
+    int cut = turnStarts[turnStarts.Count - maxTurns];
+
+    history.RemoveRange(1, cut - 1);
+}
+
+//Очищает вложения в истории чата, оставляя только последние keepLastTurns оборотов.
+static void StripOldAttachments(List<ChatMessage> history, int keepLastTurns = 1)
+{
+    var turnStarts = new List<int>();
+    for (int i = 1; i < history.Count; i++)
+        if (history[i].Role == ChatRole.User) turnStarts.Add(i);
+
+    if (turnStarts.Count <= keepLastTurns) return;
+
+    int cut = turnStarts[^keepLastTurns]; // с этого индекса вложения сохраняем
+
+    for (int i = 1; i < cut; i++)
+    {
+        var message = history[i];
+        if (!message.Contents.Any(c => c is DataContent)) continue;
+
+        var contents = message.Contents
+            .Select(c => c is DataContent
+                ? (AIContent)new TextContent("[вложение удалено из контекста]")
+                : c)
+            .ToList();
+
+        history[i] = new ChatMessage(message.Role, contents);
+    }
+}
+
+static IEnumerable<string> SplitForTelegram(string text, int limit)
+{
+    int start = 0;
+
+    while (start < text.Length)
+    {
+        int end = Math.Min(start + limit, text.Length);
+
+        if (end < text.Length)
+        {
+            // Не разрывать суррогатную пару: эмодзи станет «квадратиком»
+            if (char.IsLowSurrogate(text[end]))
+                end--;
+
+            end = FindBreak(text, start, end);
+        }
+
+        yield return text[start..end].TrimEnd();
+        start = end;
+
+        while (start < text.Length && char.IsWhiteSpace(text[start]))
+            start++;
+    }
+}
+
+static int FindBreak(string text, int start, int end)
+{
+    int floor = Math.Max(start, end - 1000);
+
+    foreach (string separator in new[] { "\n\n", "\n", ". ", "! ", "? ", " " })
+    {
+        int index = text.LastIndexOf(separator, end - 1, end - floor, StringComparison.Ordinal);
+        if (index > start)
+            return Math.Min(end, index + separator.Length);
+    }
+
+    return end;
+}

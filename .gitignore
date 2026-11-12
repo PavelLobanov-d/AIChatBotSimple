@@ -1,0 +1,19 @@
+# Секреты и локальная конфигурация
+appsettings.json
+appsettings.*.json
+!appsettings.example.json
+credentials/
+
+# Сборка .NET
+bin/
+obj/
+
+# IDE
+.vs/
+.idea/
+*.user
+*.suo
+*.DotSettings.user
+
+# Прочее
+*.log
