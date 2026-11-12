@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -122,18 +123,80 @@ public sealed class GigaChatAuthHandler : DelegatingHandler
 }
 
 /// <summary>
+/// Загружает файлы в хранилище GigaChat и кеширует идентификаторы по содержимому.
+/// </summary>
+public sealed class GigaChatFileStore
+{
+    private readonly HttpClient _http;
+    private readonly ConcurrentDictionary<string, string> _ids = new();
+
+    public GigaChatFileStore(HttpClient http)
+    {
+        _http = http;
+    }
+
+    public async Task<string> UploadAsync(DataContent content, CancellationToken ct)
+    {
+        byte[] bytes = content.Data.ToArray();
+        string hash = Convert.ToHexString(SHA256.HashData(bytes));
+
+        if (_ids.TryGetValue(hash, out string? known))
+            return known;
+
+        string mediaType = string.IsNullOrWhiteSpace(content.MediaType)
+            ? "application/octet-stream"
+            : content.MediaType;
+
+        string extension = mediaType switch
+        {
+            "image/png" => ".png",
+            "image/tiff" => ".tiff",
+            "image/bmp" => ".bmp",
+            "application/pdf" => ".pdf",
+            _ => ".jpg"
+        };
+
+        using var form = new MultipartFormDataContent();
+        var file = new ByteArrayContent(bytes);
+        file.Headers.ContentType = new MediaTypeHeaderValue(mediaType);
+        form.Add(file, "file", "upload" + extension);
+        form.Add(new StringContent("general"), "purpose");
+
+        using var response = await _http.PostAsync("files", form, ct);
+        string body = await response.Content.ReadAsStringAsync(ct);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            Console.WriteLine($"[GIGACHAT FILE ERROR] {(int)response.StatusCode}: {body}");
+            throw new UniversalAiService.AIException(
+                "GigaChat не принял файл. Подробности в консоли.",
+                (int)response.StatusCode);
+        }
+
+        using var document = JsonDocument.Parse(body);
+        string id = document.RootElement.GetProperty("id").GetString()
+            ?? throw new UniversalAiService.AIException("GigaChat не вернул id файла.", 0);
+
+        _ids[hash] = id;
+        return id;
+    }
+}
+
+/// <summary>
 /// GigaChat через собственный клиент: OpenAI SDK не умеет формат functions GigaChat.
 /// </summary>
 public class AIGigaChatProvider : AIServiceProvider
 {
-    private static readonly ConcurrentDictionary<(string AuthKey, string Scope, string Endpoint), HttpClient> Clients = new();
+    private sealed record Connection(HttpClient Http, GigaChatFileStore Files);
+
+    private static readonly ConcurrentDictionary<(string AuthKey, string Scope, string Endpoint), Connection> Connections = new();
 
     /// <summary>GIGACHAT_API_PERS, GIGACHAT_API_B2B или GIGACHAT_API_CORP.</summary>
     public string Scope { get; init; } = "GIGACHAT_API_PERS";
 
     protected override UniversalAiService createChatClient(ModelItem? selectedModel)
     {
-        var httpClient = Clients.GetOrAdd(
+        var connection = Connections.GetOrAdd(
             (APIKey, Scope, Endpoint),
             static key =>
             {
@@ -145,16 +208,21 @@ public class AIGigaChatProvider : AIServiceProvider
                         ConnectTimeout = TimeSpan.FromSeconds(10)
                     });
 
-                return new HttpClient(handler)
+                var http = new HttpClient(handler)
                 {
                     // Без завершающего слэша Uri съест сегмент /v1
                     BaseAddress = new Uri(key.Endpoint.TrimEnd('/') + "/"),
                     Timeout = TimeSpan.FromMinutes(5)
                 };
+
+                return new Connection(http, new GigaChatFileStore(http));
             });
 
         return new UniversalAiService(
-            new GigaChatChatClient(httpClient, selectedModel?.ModelID ?? "GigaChat-2"));
+            new GigaChatChatClient(
+                connection.Http,
+                connection.Files,
+                selectedModel?.ModelID ?? "GigaChat-2"));
     }
 }
 
@@ -164,11 +232,13 @@ public class AIGigaChatProvider : AIServiceProvider
 public sealed class GigaChatChatClient : IChatClient
 {
     private readonly HttpClient _http;
+    private readonly GigaChatFileStore _files;
     private readonly string _model;
 
-    public GigaChatChatClient(HttpClient http, string model)
+    public GigaChatChatClient(HttpClient http, GigaChatFileStore files, string model)
     {
         _http = http;
+        _files = files;
         _model = model;
     }
 
@@ -180,7 +250,7 @@ public sealed class GigaChatChatClient : IChatClient
         var payload = new JsonObject
         {
             ["model"] = _model,
-            ["messages"] = BuildMessages(messages)
+            ["messages"] = await BuildMessagesAsync(messages, cancellationToken)
         };
 
         AddFunctions(payload, options);
@@ -221,7 +291,9 @@ public sealed class GigaChatChatClient : IChatClient
     /// <summary>
     /// Переводит историю Microsoft.Extensions.AI в массив messages GigaChat.
     /// </summary>
-    private static JsonArray BuildMessages(IEnumerable<ChatMessage> messages)
+    private async Task<JsonArray> BuildMessagesAsync(
+        IEnumerable<ChatMessage> messages,
+        CancellationToken ct)
     {
         var array = new JsonArray();
 
@@ -270,11 +342,23 @@ public sealed class GigaChatChatClient : IChatClient
                 : message.Role == ChatRole.Assistant ? "assistant"
                 : "user";
 
-            array.Add(new JsonObject
+            var converted = new JsonObject
             {
                 ["role"] = role,
                 ["content"] = message.Text
-            });
+            };
+
+            // GigaChat принимает только одно изображение в сообщении
+            var attachment = message.Contents.OfType<DataContent>().FirstOrDefault();
+            if (role == "user" && attachment is not null)
+            {
+                string fileId = await _files.UploadAsync(attachment, ct);
+                var attachments = new JsonArray();
+                attachments.Add(fileId);
+                converted["attachments"] = attachments;
+            }
+
+            array.Add(converted);
         }
 
         return array;
