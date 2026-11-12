@@ -34,6 +34,7 @@ const string buttonBackText = "⬅️ Назад";
 
 const int limitPerMessage = 4000;
 const int maxPartsMessage = 3;
+const int maxToolSteps = 5;
 
 int maxTurns = int.TryParse(config["BotSettings:MaxTurns"], out int historyLength) ? historyLength : 10; // Максимальное количество комплектов сообщений в истории чата
 
@@ -111,9 +112,36 @@ ReplyKeyboardMarkup providerKeyboard = new ReplyKeyboardMarkup(rows)
     OneTimeKeyboard = false // Клавиатура будет оставаться на экране, пока пользователь не закроет её вручную
 };
 
-// Регистрируем наш класс с инструментами
+// Регистрируем инструменты, доступные модели
+string timeZoneId = config["BotSettings:TimeZone"] ?? "Europe/Moscow";
+TimeZoneInfo timeZone;
+
+try
+{
+    timeZone = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+}
+catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
+{
+    Console.WriteLine($"[CONFIG] Часовой пояс '{timeZoneId}' не найден, использую UTC.");
+    timeZone = TimeZoneInfo.Utc;
+}
+
 var searchToolInstance = new WebSearchTool(tavilyServiceUrl, tavilyApiKey);
-AIFunction searchFunction = AIFunctionFactory.Create(searchToolInstance.SearchTheWebAsync);
+var pageToolInstance = new WebPageTool();
+var dateTimeToolInstance = new DateTimeTool(timeZone);
+var calculatorToolInstance = new CalculatorTool();
+
+List<AITool> tools = new()
+{
+    AIFunctionFactory.Create(searchToolInstance.SearchTheWebAsync),
+    AIFunctionFactory.Create(pageToolInstance.FetchWebPage),
+    AIFunctionFactory.Create(dateTimeToolInstance.GetCurrentDateTime),
+    AIFunctionFactory.Create(calculatorToolInstance.Calculate)
+};
+
+Dictionary<string, AIFunction> functionsByName = tools
+    .OfType<AIFunction>()
+    .ToDictionary(function => function.Name);
 
 // 2. Инициализация Telegram-бота (вставьте СВОЙ токен от BotFather)
 var botClient = new TelegramBotClient(token);
@@ -293,7 +321,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         {
             await bot.SendMessage(
                 chatId: session.ChatId,
-                text: "Выбранная модель не принимает изображения и файлы. Выберите другую модель.",
+                text: "Выбранная модель не принимает изображения и файлы. Выберите другую модель.😏",
                 cancellationToken: ct);
             return;
         }
@@ -378,80 +406,42 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
             var userChatMessage = new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.User, chatMessageContents);
             session.History.Add(userChatMessage);
             StripOldAttachments(session.History);
-            // Отправляем запрос в ИИ и ждем ответ
-            ChatResponse? response = null;
-            response = await session.Provider.ChatClient
-                    .SendMessageAsync(session.History, BuildChatOptions(session.Provider), ct);
-            if (response == null)
+            // Запросы к модели идут циклом: она может вызвать несколько инструментов
+            ChatOptions options = BuildChatOptions(session.Provider);
+            string aiAnswer = string.Empty;
+
+            for (int step = 0; step < maxToolSteps; step++)
             {
-                await Task.Delay(TimeSpan.FromSeconds(2), ct);
-                response = await session.Provider.ChatClient
-                        .SendMessageAsync(session.History, BuildChatOptions(session.Provider), ct);
-            }
-            if (response == null)
-            {
-                Console.WriteLine($"Ответ для {session.ChatId} не получен");
+                ChatResponse? response = await SendWithRetryAsync(session, options, ct);
 
-                await bot.SendMessage(
-                    chatId: session.ChatId,
-                    text: "Модель не дала ответ.",
-                    cancellationToken: ct
-                );
-                return;
-            }
-
-            var toolCall = response?.Messages.FirstOrDefault()?.Contents
-            .OfType<FunctionCallContent>()
-            .FirstOrDefault();
-
-            if (toolCall != null && toolCall.Name == "SearchTheWeb")
-            {
-                // Модель запросила поиск! Достаем поисковый запрос
-                string searchResult = string.Empty;
-                string? searchQuery = toolCall.Arguments?["query"]?.ToString() ?? message.Text;
-                if (string.IsNullOrWhiteSpace(searchQuery))
-                {
-                    await bot.SendMessage(
-                        chatId: session.ChatId,
-                        text: "Модель запросила поиск, но не указала поисковый запрос.",
-                        cancellationToken: ct
-                    );
-                    searchResult = "Модель запросила поиск, но не указала поисковый запрос.";
-                }
-                else
-                {
-                    // Вызываем наш метод вручную
-                    searchResult = await searchToolInstance.SearchTheWebAsync(searchQuery, ct);
-
-                    if (string.IsNullOrWhiteSpace(searchResult))
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(2), ct);
-                        searchResult = await searchToolInstance.SearchTheWebAsync(searchQuery, ct);
-                    }
-                }
-
-                if (string.IsNullOrWhiteSpace(searchResult))
-                    searchResult = "По вашему запросу ничего не найдено.";
-
-                // Добавляем в историю ответ от инструмента
-                session.History.Add(new Microsoft.Extensions.AI.ChatMessage(
-                    Microsoft.Extensions.AI.ChatRole.Assistant, [toolCall]));
-                session.History.Add(new Microsoft.Extensions.AI.ChatMessage(
-                    Microsoft.Extensions.AI.ChatRole.Tool,
-                    [new Microsoft.Extensions.AI.FunctionResultContent(toolCall.CallId, searchResult)]));
-
-                // Запрос 2: Повторно отправляем историю, чтобы ИИ сформулировал ответ на основе поиска
-                response = await session.Provider.ChatClient
-                    .SendMessageAsync(session.History, BuildChatOptions(session.Provider), ct);
                 if (response == null)
+                    break;
+
+                List<FunctionCallContent> calls = response.Messages
+                    .SelectMany(responseMessage => responseMessage.Contents)
+                    .OfType<FunctionCallContent>()
+                    .ToList();
+
+                if (calls.Count == 0)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(2), ct);
-                    response = await session.Provider.ChatClient
-                            .SendMessageAsync(session.History, BuildChatOptions(session.Provider), ct);
+                    aiAnswer = response.Messages.FirstOrDefault()?.Text ?? string.Empty;
+                    break;
+                }
+
+                Console.WriteLine($"[TOOLS] шаг {step + 1}: " +
+                    string.Join(", ", calls.Select(call => call.Name)));
+
+                session.History.Add(new ChatMessage(
+                    ChatRole.Assistant, calls.Cast<AIContent>().ToList()));
+
+                foreach (FunctionCallContent call in calls)
+                {
+                    string result = await InvokeToolAsync(call, ct);
+
+                    session.History.Add(new ChatMessage(
+                        ChatRole.Tool, [new FunctionResultContent(call.CallId, result)]));
                 }
             }
-
-            string aiAnswer = response?.Messages.FirstOrDefault()?.Text ?? "";
 
             // Добавляем ответ ИИ в историю (только текст, картинку дублировать не нужно)
             if (aiAnswer.Length > 0)
@@ -631,8 +621,44 @@ AIServiceProvider CloneProvider(AIServiceProvider src) => src switch
 // Инструмент поиска передаём только тем провайдерам, которые принимают формат OpenAI
 ChatOptions BuildChatOptions(AIServiceProvider provider) => new()
 {
-    Tools = provider.SupportsTools ? new List<AITool> { searchFunction } : null
+    Tools = provider.SupportsTools ? tools : null
 };
+
+// Одна повторная попытка, если провайдер вернул пустой ответ
+async Task<ChatResponse?> SendWithRetryAsync(
+    ChatSession session, ChatOptions options, CancellationToken ct)
+{
+    ChatResponse? response = await session.Provider.ChatClient
+        .SendMessageAsync(session.History, options, ct);
+
+    if (response != null) return response;
+
+    await Task.Delay(TimeSpan.FromSeconds(2), ct);
+
+    return await session.Provider.ChatClient
+        .SendMessageAsync(session.History, options, ct);
+}
+
+// Вызывает инструмент по имени из ответа модели
+async Task<string> InvokeToolAsync(FunctionCallContent call, CancellationToken ct)
+{
+    if (!functionsByName.TryGetValue(call.Name, out AIFunction? function))
+        return $"Инструмент {call.Name} недоступен.";
+
+    try
+    {
+        var arguments = new AIFunctionArguments(
+            call.Arguments ?? new Dictionary<string, object?>());
+
+        object? result = await function.InvokeAsync(arguments, ct);
+        return result?.ToString() ?? string.Empty;
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[TOOL ERROR] {call.Name}: {ex.Message}");
+        return $"Инструмент {call.Name} вернул ошибку: {ex.Message}";
+    }
+}
 
 // Оставляет системный промпт и последние maxTurns оборотов.
 // Оборот начинается с сообщения User.
