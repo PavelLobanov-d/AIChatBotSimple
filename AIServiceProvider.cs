@@ -30,6 +30,7 @@ public class ModelItem
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "$providerType")]
 [JsonDerivedType(typeof(AIOpenAIProvider), typeDiscriminator: "OpenAIClient")]
 [JsonDerivedType(typeof(AIOllamaProvider), typeDiscriminator: "OllamaApiClient")]
+[JsonDerivedType(typeof(AIGigaChatProvider), typeDiscriminator: "GigaChatClient")]
 public class AIServiceProvider
 {
     protected UniversalAiService? _chatClient = null;
@@ -163,6 +164,9 @@ public class AIServiceProvider
 
     public virtual void OnSelect()
     { }
+
+    // Принимает ли провайдер инструменты в формате OpenAI
+    public virtual bool SupportsTools => true;
 }
 
 public class AIOpenAIProvider : AIServiceProvider
@@ -248,24 +252,5 @@ public class AIOllamaProvider : AIServiceProvider
     {
         if (ChatClient != null)
             createKeyboardModelSelect();
-    }
-}
-
-public class AIGigaChatProvider : AIServiceProvider
-{
-    public AIGigaChatProvider() : base()
-    {
-    }
-    protected override UniversalAiService createChatClient(ModelItem? selectedModel)
-    {
-        var options = new OpenAIClientOptions
-        {
-            Endpoint = new Uri(Endpoint)
-        };
-        var gigaChatClient = new ChatClient(
-            model: selectedModel?.ModelID,
-            credential: new ApiKeyCredential(APIKey),
-            options: options);
-        return new UniversalAiService(gigaChatClient);
     }
 }

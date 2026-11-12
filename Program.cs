@@ -54,6 +54,7 @@ foreach (var section in providerSections)
     {
         "OllamaApiClient" => section.Get<AIOllamaProvider>(),
         "OpenAIClient" => section.Get<AIOpenAIProvider>(),
+        "GigaChatClient" => section.Get<AIGigaChatProvider>(),
         _ => section.Get<AIOpenAIProvider>() // Дефолтный вариант
     };
     if (provider != null)
@@ -113,12 +114,6 @@ ReplyKeyboardMarkup providerKeyboard = new ReplyKeyboardMarkup(rows)
 // Регистрируем наш класс с инструментами
 var searchToolInstance = new WebSearchTool(tavilyServiceUrl, tavilyApiKey);
 AIFunction searchFunction = AIFunctionFactory.Create(searchToolInstance.SearchTheWebAsync);
-
-// Настраиваем опции чата и передаем туда наш инструмент
-ChatOptions chatOptions = new ChatOptions
-{
-    Tools = new List<AITool> { searchFunction }
-};
 
 // 2. Инициализация Telegram-бота (вставьте СВОЙ токен от BotFather)
 var botClient = new TelegramBotClient(token);
@@ -386,12 +381,12 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
             // Отправляем запрос в ИИ и ждем ответ
             ChatResponse? response = null;
             response = await session.Provider.ChatClient
-                    .SendMessageAsync(session.History, chatOptions, ct);
+                    .SendMessageAsync(session.History, BuildChatOptions(session.Provider), ct);
             if (response == null)
             {
                 await Task.Delay(TimeSpan.FromSeconds(2), ct);
                 response = await session.Provider.ChatClient
-                        .SendMessageAsync(session.History, chatOptions, ct);
+                        .SendMessageAsync(session.History, BuildChatOptions(session.Provider), ct);
             }
             if (response == null)
             {
@@ -447,12 +442,12 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
 
                 // Запрос 2: Повторно отправляем историю, чтобы ИИ сформулировал ответ на основе поиска
                 response = await session.Provider.ChatClient
-                    .SendMessageAsync(session.History, chatOptions, ct);
+                    .SendMessageAsync(session.History, BuildChatOptions(session.Provider), ct);
                 if (response == null)
                 {
                     await Task.Delay(TimeSpan.FromSeconds(2), ct);
                     response = await session.Provider.ChatClient
-                            .SendMessageAsync(session.History, chatOptions, ct);
+                            .SendMessageAsync(session.History, BuildChatOptions(session.Provider), ct);
                 }
             }
 
@@ -608,6 +603,18 @@ AIServiceProvider CloneProvider(AIServiceProvider src) => src switch
         Models = src.Models.ToList(),
         KeyboardModelSelect = src.KeyboardModelSelect
     },
+    AIGigaChatProvider gigaChat => new AIGigaChatProvider
+    {
+        Name = gigaChat.Name,
+        Description = gigaChat.Description,
+        Endpoint = gigaChat.Endpoint,
+        APIKey = gigaChat.APIKey,
+        DefaultModel = gigaChat.DefaultModel,
+        ClassName = gigaChat.ClassName,
+        Scope = gigaChat.Scope,
+        Models = gigaChat.Models.ToList(),
+        KeyboardModelSelect = gigaChat.KeyboardModelSelect
+    },
     _ => new AIOpenAIProvider
     {
         Name = src.Name,
@@ -619,6 +626,12 @@ AIServiceProvider CloneProvider(AIServiceProvider src) => src switch
         Models = src.Models.ToList(),
         KeyboardModelSelect = src.KeyboardModelSelect
     }
+};
+
+// Инструмент поиска передаём только тем провайдерам, которые принимают формат OpenAI
+ChatOptions BuildChatOptions(AIServiceProvider provider) => new()
+{
+    Tools = provider.SupportsTools ? new List<AITool> { searchFunction } : null
 };
 
 // Оставляет системный промпт и последние maxTurns оборотов.
