@@ -27,7 +27,7 @@ internal class WebSearchTool
         _httpClient = new HttpClient
         {
             BaseAddress = new Uri(serviceURL),
-            Timeout = TimeSpan.FromMinutes(20) // Устанавливаем таймаут в 20 минут
+            Timeout = TimeSpan.FromSeconds(20)
         };
     }
     // Обязательно добавляем описание для LLM, чтобы она знала, когда вызывать метод

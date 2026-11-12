@@ -180,8 +180,18 @@ botClient.StartReceiving(
     cancellationToken: cts.Token
 );
 
-// Код будет работать, пока вы не нажмете Enter в консоли
-Console.ReadLine();
+// Enter больше не останавливает бота: случайное нажатие рвало запросы
+var shutdown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+Console.CancelKeyPress += (_, eventArgs) =>
+{
+    eventArgs.Cancel = true;
+    shutdown.TrySetResult();
+};
+
+Console.WriteLine("Бот работает. Остановка — Ctrl+C.");
+
+await shutdown.Task;
 cts.Cancel();
 
 // Функция обработки входящих сообщений
@@ -390,6 +400,8 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         // Ограничиваем историю (например, храним последние maxHistoryLength сообщений), чтобы память не переполнялась
         TrimHistory(session.History, maxTurns);
 
+        long aiStarted = Environment.TickCount64;
+
         try
         {
             // Отправляем статус "ИИ печатает...", чтобы пользователь видел активность
@@ -481,6 +493,22 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
                 );
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Остановка бота: токен уже отменён, писать пользователю бессмысленно
+            Console.WriteLine($"[CANCEL] запрос для {session.ChatId} прерван через " +
+                $"{(Environment.TickCount64 - aiStarted) / 1000.0:0.0} с");
+        }
+        catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
+        {
+            Console.WriteLine($"[TIMEOUT] {session.ChatId}: " +
+                $"{(Environment.TickCount64 - aiStarted) / 1000.0:0.0} с, {ex.Message}");
+
+            await bot.SendMessage(
+                chatId: session.ChatId,
+                text: "Модель не ответила за отведённое время. Попробуйте ещё раз.",
+                cancellationToken: ct);
+        }
         catch (AIException ex)
         {
             Console.WriteLine(ex.Message);
@@ -491,7 +519,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Ошибка при обработке: {ex.Message}");
+            Console.WriteLine($"Ошибка при обработке ({ex.GetType().Name}): {ex.Message}");
             await bot.SendMessage(
                 chatId: session.ChatId,
                 text: "Произошла ошибка при обращении к ИИ.",

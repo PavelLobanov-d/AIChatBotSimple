@@ -95,9 +95,19 @@ public class UniversalAiService
             // Вместо падения возвращаем null, чтобы вызывающий код обработал это корректно
             return null;
         }
+        catch (OperationCanceledException)
+        {
+            // Отмена по токену: это не системная ошибка
+            throw;
+        }
+        catch (AIException)
+        {
+            // Ошибку уже сформировал клиент провайдера
+            throw;
+        }
         catch (Exception ex)
         {
-            Console.WriteLine($"[AI Service System Error]: {ex.Message}");
+            Console.WriteLine($"[AI Service System Error] {ex.GetType().Name}: {ex.Message}");
             throw;
         }
     }

@@ -258,15 +258,35 @@ public sealed class GigaChatChatClient : IChatClient
         using var content = new StringContent(
             payload.ToJsonString(), Encoding.UTF8, "application/json");
 
-        using var response = await _http.PostAsync("chat/completions", content, cancellationToken);
-        string body = await response.Content.ReadAsStringAsync(cancellationToken);
+        // Общий дедлайн: TLS-рукопожатие может зависнуть, а HttpClient.Timeout слишком велик
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(120));
 
-        if (!response.IsSuccessStatusCode)
+        string body;
+
+        try
         {
-            Console.WriteLine($"[GIGACHAT ERROR] {(int)response.StatusCode}: {body}");
+            using var response = await _http.PostAsync("chat/completions", content, timeout.Token);
+            body = await response.Content.ReadAsStringAsync(timeout.Token);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                Console.WriteLine($"[GIGACHAT ERROR] {(int)response.StatusCode}: {body}");
+                throw new UniversalAiService.AIException(
+                    $"GigaChat вернул код {(int)response.StatusCode}. Подробности в консоли.",
+                    (int)response.StatusCode);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
             throw new UniversalAiService.AIException(
-                $"GigaChat вернул код {(int)response.StatusCode}. Подробности в консоли.",
-                (int)response.StatusCode);
+                "GigaChat не ответил за 120 секунд. Проверьте сеть и повторите запрос.", 408);
+        }
+        catch (HttpRequestException ex)
+        {
+            Console.WriteLine($"[GIGACHAT NETWORK ERROR] {ex.Message}");
+            throw new UniversalAiService.AIException(
+                "Не удалось связаться с GigaChat. Проверьте сеть.", 0);
         }
 
         return ParseResponse(body);
@@ -307,7 +327,7 @@ public sealed class GigaChatChatClient : IChatClient
                 array.Add(new JsonObject
                 {
                     ["role"] = "function",
-                    ["content"] = result.Result as string ?? JsonSerializer.Serialize(result.Result)
+                    ["content"] = ToJsonResult(result.Result)
                 });
                 continue;
             }
@@ -382,6 +402,9 @@ public sealed class GigaChatChatClient : IChatClient
                 ? new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }
                 : JsonNode.Parse(schema.GetRawText()) ?? new JsonObject();
 
+            // GigaChat принимает только одиночный type, а не ["string", "null"]
+            NormalizeSchema(parameters);
+
             functions.Add(new JsonObject
             {
                 ["name"] = function.Name,
@@ -394,6 +417,64 @@ public sealed class GigaChatChatClient : IChatClient
 
         payload["functions"] = functions;
         payload["function_call"] = "auto";
+    }
+
+    /// <summary>
+    /// Убирает из JSON-схемы составные типы вида ["string", "null"].
+    /// </summary>
+    private static void NormalizeSchema(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                if (obj["type"] is JsonArray types)
+                {
+                    string? concrete = types
+                        .Select(type => type is JsonValue value && value.TryGetValue<string>(out var text)
+                            ? text
+                            : null)
+                        .FirstOrDefault(text => text is not null && text != "null");
+
+                    obj["type"] = concrete ?? "string";
+                }
+
+                foreach (var property in obj)
+                    NormalizeSchema(property.Value);
+
+                break;
+
+            case JsonArray array:
+                foreach (JsonNode? item in array)
+                    NormalizeSchema(item);
+
+                break;
+        }
+    }
+
+    /// <summary>
+    /// GigaChat требует в результате функции JSON-объект, а инструменты возвращают текст.
+    /// </summary>
+    private static string ToJsonResult(object? result)
+    {
+        string text = result switch
+        {
+            null => "null",
+            string value => value,
+            _ => JsonSerializer.Serialize(result)
+        };
+
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                ? text
+                : JsonSerializer.Serialize(new { result = document.RootElement.Clone() });
+        }
+        catch (JsonException)
+        {
+            return JsonSerializer.Serialize(new { result = text });
+        }
     }
 
     private static ChatResponse ParseResponse(string body)
