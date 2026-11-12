@@ -1,11 +1,10 @@
-using System.ClientModel;
-using System.ClientModel.Primitives;
 using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using System.Security.Authentication;
+using System.Text;
 using System.Text.Json;
-using OpenAI;
-using OpenAI.Chat;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.AI;
 
 namespace AIChatBotSimple;
 
@@ -123,22 +122,19 @@ public sealed class GigaChatAuthHandler : DelegatingHandler
 }
 
 /// <summary>
-/// GigaChat через OpenAI-совместимый интерфейс.
+/// GigaChat через собственный клиент: OpenAI SDK не умеет формат functions GigaChat.
 /// </summary>
 public class AIGigaChatProvider : AIServiceProvider
 {
-    private static readonly ConcurrentDictionary<(string AuthKey, string Scope), HttpClient> Clients = new();
+    private static readonly ConcurrentDictionary<(string AuthKey, string Scope, string Endpoint), HttpClient> Clients = new();
 
     /// <summary>GIGACHAT_API_PERS, GIGACHAT_API_B2B или GIGACHAT_API_CORP.</summary>
     public string Scope { get; init; } = "GIGACHAT_API_PERS";
 
-    // Формат функций GigaChat отличается от OpenAI, поэтому инструменты не передаём
-    public override bool SupportsTools => false;
-
     protected override UniversalAiService createChatClient(ModelItem? selectedModel)
     {
         var httpClient = Clients.GetOrAdd(
-            (APIKey, Scope),
+            (APIKey, Scope, Endpoint),
             static key =>
             {
                 var handler = new GigaChatAuthHandler(
@@ -149,21 +145,212 @@ public class AIGigaChatProvider : AIServiceProvider
                         ConnectTimeout = TimeSpan.FromSeconds(10)
                     });
 
-                return new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(5) };
+                return new HttpClient(handler)
+                {
+                    // Без завершающего слэша Uri съест сегмент /v1
+                    BaseAddress = new Uri(key.Endpoint.TrimEnd('/') + "/"),
+                    Timeout = TimeSpan.FromMinutes(5)
+                };
             });
 
-        var options = new OpenAIClientOptions
+        return new UniversalAiService(
+            new GigaChatChatClient(httpClient, selectedModel?.ModelID ?? "GigaChat-2"));
+    }
+}
+
+/// <summary>
+/// GigaChat в терминах Microsoft.Extensions.AI: сообщения, функции и вызовы инструментов.
+/// </summary>
+public sealed class GigaChatChatClient : IChatClient
+{
+    private readonly HttpClient _http;
+    private readonly string _model;
+
+    public GigaChatChatClient(HttpClient http, string model)
+    {
+        _http = http;
+        _model = model;
+    }
+
+    public async Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var payload = new JsonObject
         {
-            Endpoint = new Uri(Endpoint),
-            Transport = new HttpClientPipelineTransport(httpClient)
+            ["model"] = _model,
+            ["messages"] = BuildMessages(messages)
         };
 
-        // Токен подставляет GigaChatAuthHandler, ключ здесь — непустая заглушка
-        var chatClient = new ChatClient(
-            model: selectedModel?.ModelID,
-            credential: new ApiKeyCredential("gigachat"),
-            options: options);
+        AddFunctions(payload, options);
 
-        return new UniversalAiService(chatClient);
+        using var content = new StringContent(
+            payload.ToJsonString(), Encoding.UTF8, "application/json");
+
+        using var response = await _http.PostAsync("chat/completions", content, cancellationToken);
+        string body = await response.Content.ReadAsStringAsync(cancellationToken);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            Console.WriteLine($"[GIGACHAT ERROR] {(int)response.StatusCode}: {body}");
+            throw new UniversalAiService.AIException(
+                $"GigaChat вернул код {(int)response.StatusCode}. Подробности в консоли.",
+                (int)response.StatusCode);
+        }
+
+        return ParseResponse(body);
+    }
+
+    public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Потоковая генерация GigaChat не реализована.");
+
+    public object? GetService(Type serviceType, object? serviceKey = null)
+    {
+        if (serviceKey is not null) return null;
+        return serviceType == typeof(IChatClient) ? this : null;
+    }
+
+    public void Dispose()
+    {
+    }
+
+    /// <summary>
+    /// Переводит историю Microsoft.Extensions.AI в массив messages GigaChat.
+    /// </summary>
+    private static JsonArray BuildMessages(IEnumerable<ChatMessage> messages)
+    {
+        var array = new JsonArray();
+
+        foreach (var message in messages)
+        {
+            if (message.Role == ChatRole.Tool)
+            {
+                var result = message.Contents.OfType<FunctionResultContent>().FirstOrDefault();
+                if (result is null) continue;
+
+                array.Add(new JsonObject
+                {
+                    ["role"] = "function",
+                    ["content"] = result.Result as string ?? JsonSerializer.Serialize(result.Result)
+                });
+                continue;
+            }
+
+            if (message.Role == ChatRole.Assistant)
+            {
+                var call = message.Contents.OfType<FunctionCallContent>().FirstOrDefault();
+
+                if (call is not null)
+                {
+                    var assistant = new JsonObject
+                    {
+                        ["role"] = "assistant",
+                        ["content"] = string.Empty,
+                        ["function_call"] = new JsonObject
+                        {
+                            ["name"] = call.Name,
+                            ["arguments"] = JsonSerializer.SerializeToNode(call.Arguments) ?? new JsonObject()
+                        }
+                    };
+
+                    // CallId хранит functions_state_id из ответа модели
+                    if (!string.IsNullOrEmpty(call.CallId))
+                        assistant["functions_state_id"] = call.CallId;
+
+                    array.Add(assistant);
+                    continue;
+                }
+            }
+
+            string role = message.Role == ChatRole.System ? "system"
+                : message.Role == ChatRole.Assistant ? "assistant"
+                : "user";
+
+            array.Add(new JsonObject
+            {
+                ["role"] = role,
+                ["content"] = message.Text
+            });
+        }
+
+        return array;
+    }
+
+    /// <summary>
+    /// Передаёт инструменты OpenAI-стиля как functions GigaChat.
+    /// </summary>
+    private static void AddFunctions(JsonObject payload, ChatOptions? options)
+    {
+        if (options?.Tools is not { Count: > 0 } tools) return;
+
+        var functions = new JsonArray();
+
+        foreach (var tool in tools)
+        {
+            if (tool is not AIFunction function) continue;
+
+            var schema = function.JsonSchema;
+            JsonNode parameters = schema.ValueKind == JsonValueKind.Undefined
+                ? new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }
+                : JsonNode.Parse(schema.GetRawText()) ?? new JsonObject();
+
+            functions.Add(new JsonObject
+            {
+                ["name"] = function.Name,
+                ["description"] = function.Description,
+                ["parameters"] = parameters
+            });
+        }
+
+        if (functions.Count == 0) return;
+
+        payload["functions"] = functions;
+        payload["function_call"] = "auto";
+    }
+
+    private static ChatResponse ParseResponse(string body)
+    {
+        using var document = JsonDocument.Parse(body);
+        var root = document.RootElement;
+
+        if (!root.TryGetProperty("choices", out var choices) ||
+            choices.ValueKind != JsonValueKind.Array ||
+            choices.GetArrayLength() == 0)
+        {
+            throw new UniversalAiService.AIException("GigaChat вернул ответ без choices.", 0);
+        }
+
+        var message = choices[0].GetProperty("message");
+
+        if (message.TryGetProperty("function_call", out var call) &&
+            call.ValueKind == JsonValueKind.Object)
+        {
+            string name = call.TryGetProperty("name", out var nameNode)
+                ? nameNode.GetString() ?? string.Empty
+                : string.Empty;
+
+            Dictionary<string, object?>? arguments = null;
+            if (call.TryGetProperty("arguments", out var argumentsNode))
+                arguments = JsonSerializer.Deserialize<Dictionary<string, object?>>(
+                    argumentsNode.GetRawText());
+
+            // У GigaChat нет tool_call_id, вместо него functions_state_id
+            string stateId = message.TryGetProperty("functions_state_id", out var stateNode)
+                ? stateNode.GetString() ?? string.Empty
+                : string.Empty;
+
+            var functionCall = new FunctionCallContent(stateId, name, arguments);
+            return new ChatResponse(new ChatMessage(ChatRole.Assistant, [functionCall]));
+        }
+
+        string text = message.TryGetProperty("content", out var contentNode)
+            ? contentNode.GetString() ?? string.Empty
+            : string.Empty;
+
+        return new ChatResponse(new ChatMessage(ChatRole.Assistant, text));
     }
 }
