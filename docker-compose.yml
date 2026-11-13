@@ -14,3 +14,8 @@ services:
       TZ: Europe/Moscow
       BotSettings__TimeZone: Europe/Moscow
       # Для Ollama в appsettings.json укажите http://host.docker.internal:11434
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

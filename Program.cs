@@ -37,8 +37,8 @@ const string buttonClearText = "🧹 Очистить историю чата";
 const string buttonClearCode = "clear_memory";
 const string buttonInfoText = "ℹ️ Справка";
 const string buttonInfoCode = "help_info";
-const string buttonSelectProviderText = "🧠 Выбрать провайдера";
-const string buttonSelectModelsText = "🚀 Выбрать модель";
+const string buttonSelectProviderText = "🚀 Выбрать провайдера";
+const string buttonSelectModelsText = "🧠 Выбрать модель";
 const string buttonBackText = "⬅️ Назад";
 
 const int limitPerMessage = 4000;
