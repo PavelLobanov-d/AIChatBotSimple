@@ -72,11 +72,14 @@ foreach (var section in providerSections)
 
 ReplyKeyboardMarkup mainKeyboard = new ReplyKeyboardMarkup(new[]
 {
-    // Один ряд кнопок (массив из объектов KeyboardButton)
+    // Два ряда кнопок (массив из объектов KeyboardButton)
     new[]
     {
         new KeyboardButton(buttonClearText),
         new KeyboardButton(buttonInfoText),
+    },
+    new[]
+    {
         new KeyboardButton(buttonSelectProviderText),
         new KeyboardButton(buttonSelectModelsText)
     }
@@ -172,13 +175,40 @@ var sweeper = Task.Run(async () =>
     catch (OperationCanceledException) { }
 });
 
+// Telegram.Bot обрабатывает обновления по одному и ждёт наш handler.
+// Возвращаем управление сразу, иначе второй чат ждёт ответа первому.
+int maxParallelUpdates = Math.Max(1, int.TryParse(config["BotSettings:MaxParallelUpdates"], out int mpu) ? mpu : 8);
+using var updateGate = new SemaphoreSlim(maxParallelUpdates);
+
 // StartReceiving запускает бесконечный цикл прослушивания сообщений
 botClient.StartReceiving(
-    updateHandler: (bot, update, ct) => Task.Run(() => HandleUpdateAsync(bot, update, ct), cts.Token),
+    updateHandler: (bot, update, ct) =>
+    {
+        _ = RunInBackgroundAsync(bot, update, ct);
+        return Task.CompletedTask;
+    },
     errorHandler: HandleErrorAsync,
     receiverOptions: new() { AllowedUpdates = Array.Empty<UpdateType>() },
     cancellationToken: cts.Token
 );
+
+async Task RunInBackgroundAsync(ITelegramBotClient bot, Update update, CancellationToken ct)
+{
+    await updateGate.WaitAsync(ct);
+    try
+    {
+        await HandleUpdateAsync(bot, update, ct);
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[UPDATE ERROR] {ex.GetType().Name}: {ex.Message}");
+    }
+    finally
+    {
+        updateGate.Release();
+    }
+}
 
 // Enter больше не останавливает бота: случайное нажатие рвало запросы
 var shutdown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
