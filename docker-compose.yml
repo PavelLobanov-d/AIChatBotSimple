@@ -1,0 +1,16 @@
+services:
+  bot:
+    build: .
+    image: aichatbotsimple:latest
+    container_name: aichatbot
+    restart: unless-stopped
+    volumes:
+      # Конфиг с секретами остаётся на хосте и не попадает в образ
+      - ./appsettings.json:/app/appsettings.json:ro
+    extra_hosts:
+      # Нужно, чтобы из контейнера был доступен Ollama на хосте
+      - "host.docker.internal:host-gateway"
+    environment:
+      TZ: Europe/Moscow
+      BotSettings__TimeZone: Europe/Moscow
+      # Для Ollama в appsettings.json укажите http://host.docker.internal:11434

@@ -1,0 +1,13 @@
+bin/
+obj/
+.git/
+.gitignore
+.vs/
+.idea/
+*.user
+*.suo
+appsettings.json
+appsettings.*.json
+credentials/
+Dockerfile
+docker-compose.yml

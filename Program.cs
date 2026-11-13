@@ -2,6 +2,7 @@
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using System.Text;
 using Telegram.Bot;
 using Telegram.Bot.Types;
@@ -13,10 +14,18 @@ using static System.Net.Mime.MediaTypeNames;
 
 var config = new ConfigurationBuilder()
     .SetBasePath(AppDomain.CurrentDomain.BaseDirectory)
-    .AddJsonFile("appsettings.json", optional: false, reloadOnChange: true)
+    .AddJsonFile("appsettings.json", optional: true, reloadOnChange: true)
+    .AddEnvironmentVariables()
     .Build();
 
-string token = config["BotSettings:TelegramToken"]!;
+string? token = config["BotSettings:TelegramToken"];
+
+if (string.IsNullOrWhiteSpace(token))
+{
+    Console.WriteLine("[CONFIG] Не задан токен Telegram. Укажите BotSettings:TelegramToken " +
+        "в appsettings.json или переменную окружения BotSettings__TelegramToken.");
+    return;
+}
 
 
 string defaultProvider = config["AIProviders:DefaultProvider"]!;
@@ -37,7 +46,6 @@ const int maxPartsMessage = 3;
 const int maxToolSteps = 5;
 
 int maxTurns = int.TryParse(config["BotSettings:MaxTurns"], out int historyLength) ? historyLength : 10; // Максимальное количество комплектов сообщений в истории чата
-
 int idleMinutes = int.TryParse(config["BotSettings:SessionIdleMinutes"], out int im) ? im : 30;
 int maxSessions = int.TryParse(config["BotSettings:MaxSessions"], out int ms) ? ms : 1000;
 
@@ -68,6 +76,12 @@ foreach (var section in providerSections)
         provider.KeyboardModelSelect?.AddNewRow(new KeyboardButton(buttonBackText));
         providersList.Add(provider);
     }
+}
+
+if (providersList.Count == 0)
+{
+    Console.WriteLine("[CONFIG] Не найден ни один провайдер в AIProviders:AIServiceProviders.");
+    return;
 }
 
 ReplyKeyboardMarkup mainKeyboard = new ReplyKeyboardMarkup(new[]
@@ -219,7 +233,16 @@ Console.CancelKeyPress += (_, eventArgs) =>
     shutdown.TrySetResult();
 };
 
-Console.WriteLine("Бот работает. Остановка — Ctrl+C.");
+// В контейнере docker stop присылает SIGTERM, а не SIGINT
+using PosixSignalRegistration? sigterm = OperatingSystem.IsWindows()
+    ? null
+    : PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+    {
+        context.Cancel = true;
+        shutdown.TrySetResult();
+    });
+
+Console.WriteLine("Бот работает. Остановка — Ctrl+C или SIGTERM.");
 
 await shutdown.Task;
 cts.Cancel();
