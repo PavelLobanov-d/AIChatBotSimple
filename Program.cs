@@ -46,6 +46,8 @@ const int maxPartsMessage = 3;
 const int maxToolSteps = 5;
 
 int maxTurns = int.TryParse(config["BotSettings:MaxTurns"], out int historyLength) ? historyLength : 10; // Максимальное количество комплектов сообщений в истории чата
+
+int keepImageTurns = Math.Max(1, int.TryParse(config["BotSettings:KeepImageTurns"], out int imageTurns) ? imageTurns : 1); // Сколько последних оборотов сохраняют вложения
 int idleMinutes = int.TryParse(config["BotSettings:SessionIdleMinutes"], out int im) ? im : 30;
 int maxSessions = int.TryParse(config["BotSettings:MaxSessions"], out int ms) ? ms : 1000;
 
@@ -470,7 +472,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
             }
             var userChatMessage = new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.User, chatMessageContents);
             session.History.Add(userChatMessage);
-            StripOldAttachments(session.History);
+            StripOldAttachments(session.History, keepImageTurns);
             // Запросы к модели идут циклом: она может вызвать несколько инструментов
             ChatOptions options = BuildChatOptions(session.Provider);
             string aiAnswer = string.Empty;
