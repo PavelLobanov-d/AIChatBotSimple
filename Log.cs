@@ -3,7 +3,7 @@ using System.Globalization;
 namespace AIChatBotSimple;
 
 /// <summary>
-/// Вывод в консоль с меткой времени по Москве.
+/// Вывод в консоль: время по Москве и идентификатор чата, если он известен.
 /// </summary>
 public static class Log
 {
@@ -11,12 +11,28 @@ public static class Log
 
     private static readonly TimeZoneInfo MoscowTimeZone = ResolveMoscowTimeZone();
 
+    private static readonly AsyncLocal<long?> CurrentChatId = new();
+
+    /// <summary>
+    /// Привязывает все сообщения текущего потока выполнения к чату.
+    /// </summary>
+    public static IDisposable BeginChat(long chatId)
+    {
+        long? previous = CurrentChatId.Value;
+        CurrentChatId.Value = chatId;
+
+        return new ChatScope(previous);
+    }
+
     public static void Write(string message)
     {
         DateTimeOffset now = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, MoscowTimeZone);
         string stamp = now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
-        Console.WriteLine($"[{stamp}] {message}");
+        long? chatId = CurrentChatId.Value;
+        string prefix = chatId is null ? string.Empty : $" [{chatId}]";
+
+        Console.WriteLine($"[{stamp}]{prefix} {message}");
     }
 
     private static TimeZoneInfo ResolveMoscowTimeZone()
@@ -29,6 +45,21 @@ public static class Log
         {
             // Без tzdata Москва — фиксированный UTC+3, перехода на летнее время нет
             return TimeZoneInfo.CreateCustomTimeZone("MSK", TimeSpan.FromHours(3), "MSK", "MSK");
+        }
+    }
+
+    private sealed class ChatScope : IDisposable
+    {
+        private readonly long? _previous;
+
+        public ChatScope(long? previous)
+        {
+            _previous = previous;
+        }
+
+        public void Dispose()
+        {
+            CurrentChatId.Value = _previous;
         }
     }
 }

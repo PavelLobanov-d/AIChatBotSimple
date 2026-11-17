@@ -223,6 +223,10 @@ async Task RunInBackgroundAsync(ITelegramBotClient bot, Update update, Cancellat
     await updateGate.WaitAsync(ct);
     try
     {
+        using IDisposable? scope = TryResolveChat(update, out long chatId, out _)
+            ? Log.BeginChat(chatId)
+            : null;
+
         await HandleUpdateAsync(bot, update, ct);
     }
     catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -293,7 +297,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
 
         if (messagetext != null)
         {
-            Log.Write($"Получено сообщение от {session.ChatId}: {messagetext}");
+            Log.Write($"Получено сообщение: {messagetext}");
             // ПЕРЕХВАТЫВАЕМ КОМАНДЫ ИЗ КНОПОК
             switch (messagetext)
             {
@@ -634,7 +638,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
             }
             else
             {
-                Log.Write($"Ответ для {session.ChatId} не получен");
+                Log.Write("Ответ не получен");
 
                 await bot.SendMessage(
                     chatId: session.ChatId,
@@ -646,12 +650,12 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Остановка бота: токен уже отменён, писать пользователю бессмысленно
-            Log.Write($"[CANCEL] запрос для {session.ChatId} прерван через " +
+            Log.Write($"[CANCEL] запрос прерван через " +
                 $"{(Environment.TickCount64 - aiStarted) / 1000.0:0.0} с");
         }
         catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
         {
-            Log.Write($"[TIMEOUT] {session.ChatId}: " +
+            Log.Write($"[TIMEOUT] " +
                 $"{(Environment.TickCount64 - aiStarted) / 1000.0:0.0} с, {ex.Message}");
 
             await bot.SendMessage(
@@ -679,7 +683,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
     else if (update.CallbackQuery is { } callbackQuery)
     {
         string command = callbackQuery.Data!; // Получаем тот самый "clear_memory" или "help_info"
-        Log.Write($"Получена команда от {session.ChatId}: {command}");
+        Log.Write($"Получена команда: {command}");
 
         try
         {
@@ -722,7 +726,7 @@ async Task ClearChatHistoryAsync(
     if (session.History.Count > 1)
         session.History.RemoveRange(1, session.History.Count - 1);
 
-    Log.Write($"История чата {session.ChatId} сброшена.");
+    Log.Write("История чата сброшена.");
     await bot.SendMessage(session.ChatId, "🧹 Ваша история чата сброшена.", cancellationToken: ct);
     return;
 }
