@@ -112,24 +112,24 @@ public sealed class CalculatorTool
 
         private double ParseTerm()
         {
-            double value = ParsePower();
+            double value = ParseUnary();
 
             while (true)
             {
                 SkipSpaces();
                 if (Match('*'))
                 {
-                    value *= ParsePower();
+                    value *= ParseUnary();
                 }
                 else if (Match('/'))
                 {
-                    double divisor = ParsePower();
+                    double divisor = ParseUnary();
                     if (divisor == 0) throw new FormatException("деление на ноль");
                     value /= divisor;
                 }
                 else if (Match('%'))
                 {
-                    double divisor = ParsePower();
+                    double divisor = ParseUnary();
                     if (divisor == 0) throw new FormatException("деление на ноль");
                     value %= divisor;
                 }
@@ -140,14 +140,6 @@ public sealed class CalculatorTool
             }
         }
 
-        private double ParsePower()
-        {
-            double value = ParseUnary();
-            SkipSpaces();
-
-            return Match('^') ? Math.Pow(value, ParsePower()) : value;
-        }
-
         private double ParseUnary()
         {
             SkipSpaces();
@@ -155,7 +147,15 @@ public sealed class CalculatorTool
             if (Match('-')) return -ParseUnary();
             if (Match('+')) return ParseUnary();
 
-            return ParsePrimary();
+            return ParsePower();
+        }
+
+        private double ParsePower()
+        {
+            double value = ParsePrimary();
+            SkipSpaces();
+
+            return Match('^') ? Math.Pow(value, ParseUnary()) : value;
         }
 
         private double ParsePrimary()

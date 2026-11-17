@@ -407,6 +407,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
                 chatId: session.ChatId,
                 text: "В настоящий момент рисование реализовано только на GigaChat. " +
                       "Нажмите «🚀 Выбрать провайдера» и выберите «🌵 Сбер gigachat».",
+                replyMarkup: mainKeyboard,
                 cancellationToken: ct);
             return;
         }
@@ -415,7 +416,8 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         {
             await bot.SendMessage(
                 chatId: session.ChatId,
-                text: "Выбранная модель не принимает изображения. Выберите другую модель.",
+                text: "Выбранная модель не принимает изображения. Выберите модель с 📷.",
+                replyMarkup: session.Provider.KeyboardModelSelect,
                 cancellationToken: ct);
             return;
         }
@@ -556,6 +558,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
 
         // Ограничиваем историю (например, храним последние maxHistoryLength сообщений), чтобы память не переполнялась
         TrimHistory(session.History, maxTurns);
+        int historyBeforeTurn = session.History.Count;
 
         long aiStarted = Environment.TickCount64;
 
@@ -674,11 +677,13 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Остановка бота: токен уже отменён, писать пользователю бессмысленно
+            RollbackTurn(session.History, historyBeforeTurn);
             Log.Write($"[CANCEL] запрос прерван через " +
                 $"{(Environment.TickCount64 - aiStarted) / 1000.0:0.0} с");
         }
         catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
         {
+            RollbackTurn(session.History, historyBeforeTurn);
             Log.Write($"[TIMEOUT] " +
                 $"{(Environment.TickCount64 - aiStarted) / 1000.0:0.0} с, {ex.Message}");
 
@@ -689,6 +694,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         }
         catch (AIException ex)
         {
+            RollbackTurn(session.History, historyBeforeTurn);
             Log.Write(ex.Message);
             await bot.SendMessage(
                 chatId: session.ChatId,
@@ -697,6 +703,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         }
         catch (Exception ex)
         {
+            RollbackTurn(session.History, historyBeforeTurn);
             Log.Write($"Ошибка при обработке ({ex.GetType().Name}): {ex.Message}");
             await bot.SendMessage(
                 chatId: session.ChatId,
@@ -903,6 +910,13 @@ static void TrimHistory(List<ChatMessage> history, int maxTurns)
     int cut = turnStarts[turnStarts.Count - maxTurns];
 
     history.RemoveRange(1, cut - 1);
+}
+
+// Удаляет сообщения оборота, начиная с индекса count, после ошибки запроса.
+static void RollbackTurn(List<ChatMessage> history, int count)
+{
+    if (history.Count > count)
+        history.RemoveRange(count, history.Count - count);
 }
 
 //Очищает вложения в истории чата, оставляя только последние keepLastTurns оборотов.
