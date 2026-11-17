@@ -195,6 +195,8 @@ public class AIGigaChatProvider : AIServiceProvider
     /// <summary>GIGACHAT_API_PERS, GIGACHAT_API_B2B или GIGACHAT_API_CORP.</summary>
     public string Scope { get; init; } = "GIGACHAT_API_PERS";
 
+    public override bool SupportsImageGeneration => true;
+
     protected override UniversalAiService createChatClient(ModelItem? selectedModel)
     {
         var connection = Connections.GetOrAdd(

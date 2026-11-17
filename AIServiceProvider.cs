@@ -167,6 +167,9 @@ public class AIServiceProvider
 
     // Принимает ли провайдер инструменты в формате OpenAI
     public virtual bool SupportsTools => true;
+
+    // Умеет ли провайдер генерировать изображения
+    public virtual bool SupportsImageGeneration => false;
 }
 
 public class AIOpenAIProvider : AIServiceProvider

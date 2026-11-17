@@ -401,6 +401,16 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         string userPrompt = message.Text ?? message.Caption
             ?? (isImage ? "Опиши, что на изображении." : "Прочитай документ и ответь по его содержанию.");
 
+        if (!session.Provider.SupportsImageGeneration && LooksLikeImageRequest(userPrompt))
+        {
+            await bot.SendMessage(
+                chatId: session.ChatId,
+                text: "Рисование доступно только на GigaChat. " +
+                      "Нажмите «🚀 Выбрать провайдера» и выберите «Сбер gigachat».",
+                cancellationToken: ct);
+            return;
+        }
+
         if (isImage && !session.Provider.SelectedModel.SupportsImages)
         {
             await bot.SendMessage(
@@ -813,6 +823,23 @@ AIServiceProvider CloneProvider(AIServiceProvider src) => src switch
         KeyboardModelSelect = src.KeyboardModelSelect
     }
 };
+
+// Похоже ли сообщение на просьбу нарисовать картинку
+static bool LooksLikeImageRequest(string text)
+{
+    string value = text.ToLowerInvariant();
+
+    string[] markers =
+    {
+        "нарисуй", "нарисуйте", "нарисуешь", "нарисовать", "перерисуй", "перерисуйте",
+        "сгенерируй картинку", "сгенерируй изображение", "сгенерируй рисунок",
+        "сделай картинку", "сделай изображение", "сделай рисунок",
+        "изобрази ",
+        "draw ", "generate an image", "generate image", "create an image", "create image", "paint "
+    };
+
+    return markers.Any(marker => value.Contains(marker));
+}
 
 // Инструмент поиска передаём только тем провайдерам, которые принимают формат OpenAI
 ChatOptions BuildChatOptions(AIServiceProvider provider) => new()
