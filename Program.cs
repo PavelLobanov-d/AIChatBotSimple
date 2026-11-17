@@ -48,6 +48,10 @@ const int maxToolSteps = 5;
 int maxTurns = int.TryParse(config["BotSettings:MaxTurns"], out int historyLength) ? historyLength : 10; // Максимальное количество комплектов сообщений в истории чата
 
 int keepImageTurns = Math.Max(1, int.TryParse(config["BotSettings:KeepImageTurns"], out int imageTurns) ? imageTurns : 1); // Сколько последних оборотов сохраняют вложения
+
+int maxImageMegabytes = Math.Max(1, int.TryParse(config["BotSettings:MaxImageMegabytes"], out int mim) ? mim : 10);
+int maxDocumentMegabytes = Math.Max(1, int.TryParse(config["BotSettings:MaxDocumentMegabytes"], out int mdm) ? mdm : 20);
+const int maxDocumentChars = 20000;
 int idleMinutes = int.TryParse(config["BotSettings:SessionIdleMinutes"], out int im) ? im : 30;
 int maxSessions = int.TryParse(config["BotSettings:MaxSessions"], out int ms) ? ms : 1000;
 
@@ -381,43 +385,61 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
             }
         }
 
-        // --- НАЧАЛО БЛОКА РАБОТЫ С ИЗОБРАЖЕНИЕМ И ТЕКСТОМ ---
+        // --- НАЧАЛО БЛОКА РАБОТЫ С ИЗОБРАЖЕНИЕМ, ДОКУМЕНТОМ И ТЕКСТОМ ---
 
-        // Переменная для хранения содержимого картинки
         AIContent? imageContent = null;
-        string userPrompt = message.Text ?? message.Caption ?? "Что на этом изображении?";
+        string? documentText = null;
 
-        bool hasAttachment = message.Photo is { Length: > 0 } || message.Document != null;
-        if (hasAttachment && !session.Provider.SelectedModel.SupportsImages)
+        bool isPhoto = message.Photo is { Length: > 0 };
+        bool isImageDocument = message.Document != null && DocumentTextExtractor.IsImage(message.Document.MimeType);
+        bool isImage = isPhoto || isImageDocument;
+
+        string userPrompt = message.Text ?? message.Caption
+            ?? (isImage ? "Опиши, что на изображении." : "Прочитай документ и ответь по его содержанию.");
+
+        if (isImage && !session.Provider.SelectedModel.SupportsImages)
         {
             await bot.SendMessage(
                 chatId: session.ChatId,
-                text: "Выбранная модель не принимает изображения и файлы. Выберите другую модель.😏",
+                text: "Выбранная модель не принимает изображения. Выберите другую модель.",
                 cancellationToken: ct);
             return;
         }
 
-        if (message.Photo != null && message.Photo.Length > 0)
+        if (isPhoto)
         {
             try
             {
-                // 1. Берем самое последнее фото из массива (оно имеет максимальное разрешение)
-                var photoSize = message.Photo[^1];
+                var photoSize = message.Photo![^1];
 
-                // 2. Получаем информацию о файле с серверов Telegram
+                if (photoSize.FileSize is > 0 && photoSize.FileSize > maxImageMegabytes * 1024L * 1024L)
+                {
+                    await bot.SendMessage(
+                        chatId: session.ChatId,
+                        text: $"Изображение больше {maxImageMegabytes} МБ. Пришлите файл меньшего размера.",
+                        cancellationToken: ct);
+                    return;
+                }
+
                 var fileInfo = await bot.GetFile(photoSize.FileId, cancellationToken: ct);
 
                 if (fileInfo.FilePath != null)
                 {
                     Log.Write($"Отправлен файл изображения: {fileInfo.FilePath}");
-                    // 3. Скачиваем файл в поток памяти memoryStream
+
                     using var ms = new MemoryStream();
                     await bot.DownloadFile(fileInfo.FilePath, ms, cancellationToken: ct);
                     byte[] imageBytes = ms.ToArray();
 
-                    // 4. Формируем AIContent для Microsoft.Extensions.AI
-                    // В зависимости от версии Microsoft.Extensions.AI, структура может слегка отличаться,
-                    // Но базово это DataUri или объект класса ImageContent / DataContent
+                    if (imageBytes.Length > maxImageMegabytes * 1024L * 1024L)
+                    {
+                        await bot.SendMessage(
+                            chatId: session.ChatId,
+                            text: $"Изображение больше {maxImageMegabytes} МБ. Пришлите файл меньшего размера.",
+                            cancellationToken: ct);
+                        return;
+                    }
+
                     imageContent = new DataContent(imageBytes, "image/jpeg");
                 }
             }
@@ -431,29 +453,89 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
 
         if (message.Document != null)
         {
-            try
+            Telegram.Bot.Types.Document document = message.Document;
+            string fileName = string.IsNullOrWhiteSpace(document.FileName) ? "файл" : document.FileName;
+
+            if (document.FileSize is > 0 && document.FileSize > maxDocumentMegabytes * 1024L * 1024L)
             {
-                // 1. Получаем информацию о файле с серверов Telegram
-                var fileInfo = await bot.GetFile(message.Document.FileId, cancellationToken: ct);
+                await bot.SendMessage(
+                    chatId: session.ChatId,
+                    text: $"Файл больше {maxDocumentMegabytes} МБ. Пришлите файл меньшего размера.",
+                    cancellationToken: ct);
+                return;
+            }
 
-                if (fileInfo.FilePath != null)
+            if (DocumentTextExtractor.IsSupported(fileName, document.MimeType))
+            {
+                try
                 {
-                    Log.Write($"Отправлен файл: {fileInfo.FilePath}");
-                    // 2. Скачиваем файл в поток памяти memoryStream
-                    using var ms = new MemoryStream();
-                    await bot.DownloadFile(fileInfo.FilePath, ms, cancellationToken: ct);
-                    byte[] fileBytes = ms.ToArray();
+                    var fileInfo = await bot.GetFile(document.FileId, cancellationToken: ct);
 
-                    // 3. Формируем AIContent для Microsoft.Extensions.AI
-                    // В зависимости от версии Microsoft.Extensions.AI, структура может слегка отличаться,
-                    // Но базово это DataUri или объект класса ImageContent / DataContent
-                    imageContent = new DataContent(fileBytes, message.Document.MimeType);
+                    if (fileInfo.FilePath != null)
+                    {
+                        using var ms = new MemoryStream();
+                        await bot.DownloadFile(fileInfo.FilePath, ms, cancellationToken: ct);
+                        byte[] bytes = ms.ToArray();
+
+                        documentText = DocumentTextExtractor.Extract(
+                            fileName, document.MimeType, bytes, maxDocumentChars);
+
+                        if (documentText is null)
+                        {
+                            await bot.SendMessage(
+                                chatId: session.ChatId,
+                                text: "Не удалось извлечь текст из файла. Попробуйте другой формат.",
+                                cancellationToken: ct);
+                            return;
+                        }
+
+                        Log.Write($"Извлечён текст из {fileName}: {documentText.Length} символов");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Write($"Ошибка при загрузке файла: {ex.Message}");
+                    await bot.SendMessage(session.ChatId, "Не удалось загрузить файл. Попробуйте еще раз.", cancellationToken: ct);
+                    return;
                 }
             }
-            catch (Exception ex)
+            else if (DocumentTextExtractor.IsImage(document.MimeType))
             {
-                Log.Write($"Ошибка при загрузке файла: {ex.Message}");
-                await bot.SendMessage(session.ChatId, "Не удалось загрузить файл. Попробуйте еще раз.", cancellationToken: ct);
+                try
+                {
+                    var fileInfo = await bot.GetFile(document.FileId, cancellationToken: ct);
+
+                    if (fileInfo.FilePath != null)
+                    {
+                        using var ms = new MemoryStream();
+                        await bot.DownloadFile(fileInfo.FilePath, ms, cancellationToken: ct);
+                        byte[] bytes = ms.ToArray();
+
+                        if (bytes.Length > maxImageMegabytes * 1024L * 1024L)
+                        {
+                            await bot.SendMessage(
+                                chatId: session.ChatId,
+                                text: $"Изображение больше {maxImageMegabytes} МБ. Пришлите файл меньшего размера.",
+                                cancellationToken: ct);
+                            return;
+                        }
+
+                        imageContent = new DataContent(bytes, document.MimeType);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Write($"Ошибка при загрузке файла: {ex.Message}");
+                    await bot.SendMessage(session.ChatId, "Не удалось загрузить файл. Попробуйте еще раз.", cancellationToken: ct);
+                    return;
+                }
+            }
+            else
+            {
+                await bot.SendMessage(
+                    chatId: session.ChatId,
+                    text: "Формат файла не поддерживается. Пришлите PDF, DOCX, XLSX, TXT, CSV, JSON или изображение.",
+                    cancellationToken: ct);
                 return;
             }
         }
@@ -470,6 +552,13 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
 
             // Формируем новое сообщение от пользователя
             var chatMessageContents = new List<AIContent> { new TextContent(userPrompt) };
+
+            // Текст документа передаём модели как обычный текст
+            if (documentText != null)
+            {
+                chatMessageContents.Add(new TextContent(
+                    $"Документ «{message.Document?.FileName}»:\n{documentText}"));
+            }
 
             // Если картинка была успешно скачана — прикрепляем её к сообщению
             if (imageContent != null)
