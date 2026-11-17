@@ -405,8 +405,8 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         {
             await bot.SendMessage(
                 chatId: session.ChatId,
-                text: "Рисование доступно только на GigaChat. " +
-                      "Нажмите «🚀 Выбрать провайдера» и выберите «Сбер gigachat».",
+                text: "В настоящий момент рисование реализовано только на GigaChat. " +
+                      "Нажмите «🚀 Выбрать провайдера» и выберите «🌵 Сбер gigachat».",
                 cancellationToken: ct);
             return;
         }
