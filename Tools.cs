@@ -1,9 +1,12 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using HtmlAgilityPack;
 
 namespace AIChatBotSimple;
@@ -358,5 +361,358 @@ public sealed class WebPageTool
             text = text[..MaxChars] + "\n…[текст обрезан]";
 
         return $"Источник: {uri}\n\n{text}";
+    }
+}
+
+/// <summary>
+/// Официальные курсы валют ЦБ РФ.
+/// </summary>
+public sealed class CurrencyTool
+{
+    private const string CbrUrl = "https://www.cbr.ru/scripts/XML_daily.asp";
+
+    private static readonly HttpClient Http = CreateClient();
+
+    private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
+
+    private static readonly ConcurrentDictionary<string, (DateTimeOffset Fetched, CbrRates Rates)> Cache = new();
+
+    [Description("Возвращает официальный курс валют ЦБ РФ на сегодня или на указанную дату.")]
+    public async Task<string> GetCurrencyRate(
+        [Description("Код валюты, например USD, EUR, CNY")] string currency,
+        [Description("Код второй валюты. По умолчанию RUB")] string? secondCurrency = null,
+        [Description("Дата в формате dd.MM.yyyy. Пусто — сегодня")] string? date = null,
+        CancellationToken cancellationToken = default)
+    {
+        string from = (currency ?? string.Empty).Trim().ToUpperInvariant();
+        string to = string.IsNullOrWhiteSpace(secondCurrency)
+            ? "RUB"
+            : secondCurrency.Trim().ToUpperInvariant();
+
+        if (from.Length == 0)
+            return "Укажите код валюты, например USD.";
+
+        string requestDate = string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(date))
+        {
+            if (!DateTime.TryParseExact(date.Trim(), "dd.MM.yyyy",
+                    CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime parsed))
+            {
+                return "Дата должна быть в формате dd.MM.yyyy.";
+            }
+
+            requestDate = parsed.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
+        }
+
+        CbrRates? rates = await GetRatesAsync(requestDate, cancellationToken);
+
+        if (rates is null)
+            return "Не удалось получить курсы ЦБ РФ. Попробуйте позже.";
+
+        if (rates.Values.Count <= 1)
+            return "ЦБ РФ не публикует курсы на эту дату.";
+
+        if (!rates.Values.TryGetValue(from, out decimal fromRub))
+            return $"Код {from} не найден. Примеры: USD, EUR, CNY, GBP, JPY.";
+
+        if (!rates.Values.TryGetValue(to, out decimal toRub))
+            return $"Код {to} не найден. Примеры: USD, EUR, CNY, GBP, JPY.";
+
+        decimal result = fromRub / toRub;
+
+        return $"ЦБ РФ, {rates.Date}: 1 {from} = {result.ToString("0.####", Ru)} {to}";
+    }
+
+    private static async Task<CbrRates?> GetRatesAsync(string requestDate, CancellationToken ct)
+    {
+        string key = requestDate.Length == 0 ? "today" : requestDate;
+
+        if (Cache.TryGetValue(key, out var cached) &&
+            DateTimeOffset.UtcNow - cached.Fetched < TimeSpan.FromHours(1))
+        {
+            return cached.Rates;
+        }
+
+        string url = requestDate.Length == 0
+            ? CbrUrl
+            : $"{CbrUrl}?date_req={requestDate}";
+
+        try
+        {
+            // ЦБ отдаёт windows-1251, а этой кодировки нет в .NET без CodePages.
+            // Нужные поля (CharCode, Nominal, Value, Date) — ASCII, поэтому читаем байты как Latin1.
+            byte[] bytes = await Http.GetByteArrayAsync(url, ct);
+            string xml = Encoding.Latin1.GetString(bytes);
+            CbrRates rates = Parse(xml);
+
+            Cache[key] = (DateTimeOffset.UtcNow, rates);
+            return rates;
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"[CURRENCY ERROR] {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static CbrRates Parse(string xml)
+    {
+        XDocument document = XDocument.Parse(xml);
+
+        var values = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["RUB"] = 1m
+        };
+
+        string date = document.Root?.Attribute("Date")?.Value ?? string.Empty;
+
+        foreach (XElement valute in document.Root?.Elements("Valute") ?? Enumerable.Empty<XElement>())
+        {
+            string code = valute.Element("CharCode")?.Value.Trim() ?? string.Empty;
+
+            if (code.Length == 0)
+                continue;
+
+            string nominalText = valute.Element("Nominal")?.Value.Trim() ?? string.Empty;
+            string valueText = valute.Element("Value")?.Value.Trim() ?? string.Empty;
+
+            if (!decimal.TryParse(nominalText, NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out decimal nominal) ||
+                !decimal.TryParse(valueText.Replace(',', '.'), NumberStyles.Number,
+                    CultureInfo.InvariantCulture, out decimal value) ||
+                nominal <= 0)
+            {
+                continue;
+            }
+
+            values[code] = value / nominal;
+        }
+
+        return new CbrRates(date, values);
+    }
+
+    private static HttpClient CreateClient()
+    {
+        var client = new HttpClient(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            ConnectTimeout = TimeSpan.FromSeconds(10)
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(20)
+        };
+
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("AIChatBotSimple/1.0");
+        return client;
+    }
+
+    private sealed record CbrRates(string Date, Dictionary<string, decimal> Values);
+}
+
+/// <summary>
+/// Текущая погода и прогноз через Open-Meteo.
+/// </summary>
+public sealed class WeatherTool
+{
+    private static readonly HttpClient Http = CreateClient();
+
+    private static readonly ConcurrentDictionary<string, (DateTimeOffset Fetched, GeoPlace Place)> GeoCache = new();
+    private static readonly ConcurrentDictionary<string, (DateTimeOffset Fetched, string Text)> ForecastCache = new();
+
+    [Description("Возвращает текущую погоду и прогноз для города.")]
+    public async Task<string> GetWeather(
+        [Description("Название города, например Москва")] string city,
+        [Description("Сколько дней прогноза: от 1 до 7. По умолчанию 3")] int days = 3,
+        CancellationToken cancellationToken = default)
+    {
+        city = (city ?? string.Empty).Trim();
+
+        if (city.Length == 0)
+            return "Укажите название города.";
+
+        days = Math.Clamp(days, 1, 7);
+
+        try
+        {
+            GeoPlace? place = await ResolveCityAsync(city, cancellationToken);
+
+            if (place is null)
+                return $"Город «{city}» не найден.";
+
+            string cacheKey = FormattableString.Invariant($"{place.Latitude:0.###},{place.Longitude:0.###},{days}");
+
+            if (ForecastCache.TryGetValue(cacheKey, out var cached) &&
+                DateTimeOffset.UtcNow - cached.Fetched < TimeSpan.FromMinutes(30))
+            {
+                return cached.Text;
+            }
+
+            string url =
+                "https://api.open-meteo.com/v1/forecast" +
+                $"?latitude={place.Latitude.ToString("0.####", CultureInfo.InvariantCulture)}" +
+                $"&longitude={place.Longitude.ToString("0.####", CultureInfo.InvariantCulture)}" +
+                "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code" +
+                "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
+                "&wind_speed_unit=ms&timezone=auto" +
+                $"&forecast_days={days}";
+
+            string json = await Http.GetStringAsync(url, cancellationToken);
+            string text = Format(place, json, days);
+
+            ForecastCache[cacheKey] = (DateTimeOffset.UtcNow, text);
+            return text;
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"[WEATHER ERROR] {ex.GetType().Name}: {ex.Message}");
+            return "Не удалось получить прогноз погоды. Попробуйте позже.";
+        }
+    }
+
+    private static async Task<GeoPlace?> ResolveCityAsync(string city, CancellationToken ct)
+    {
+        string key = city.ToLowerInvariant();
+
+        if (GeoCache.TryGetValue(key, out var cached) &&
+            DateTimeOffset.UtcNow - cached.Fetched < TimeSpan.FromHours(24))
+        {
+            return cached.Place;
+        }
+
+        string url = "https://geocoding-api.open-meteo.com/v1/search" +
+            $"?name={Uri.EscapeDataString(city)}&count=1&language=ru&format=json";
+
+        string json = await Http.GetStringAsync(url, ct);
+
+        using var document = JsonDocument.Parse(json);
+
+        if (!document.RootElement.TryGetProperty("results", out JsonElement results) ||
+            results.ValueKind != JsonValueKind.Array ||
+            results.GetArrayLength() == 0)
+        {
+            return null;
+        }
+
+        JsonElement first = results[0];
+
+        var place = new GeoPlace(
+            first.GetProperty("name").GetString() ?? city,
+            first.TryGetProperty("country", out JsonElement country) ? country.GetString() : null,
+            first.TryGetProperty("admin1", out JsonElement admin) ? admin.GetString() : null,
+            first.GetProperty("latitude").GetDouble(),
+            first.GetProperty("longitude").GetDouble());
+
+        GeoCache[key] = (DateTimeOffset.UtcNow, place);
+        return place;
+    }
+
+    private static string Format(GeoPlace place, string json, int days)
+    {
+        using var document = JsonDocument.Parse(json);
+
+        JsonElement root = document.RootElement;
+        JsonElement current = root.GetProperty("current");
+        JsonElement daily = root.GetProperty("daily");
+
+        var text = new StringBuilder();
+        text.Append("Погода: ").AppendLine(place.DisplayName);
+        text.AppendLine(
+            $"Сейчас: {Number(current, "temperature_2m"):0.#} °C, " +
+            $"ощущается как {Number(current, "apparent_temperature"):0.#} °C, " +
+            $"{Describe(Code(current, "weather_code"))}, " +
+            $"влажность {Number(current, "relative_humidity_2m"):0}%, " +
+            $"ветер {Number(current, "wind_speed_10m"):0.#} м/с");
+
+        text.AppendLine("Прогноз:");
+
+        JsonElement dates = daily.GetProperty("time");
+        JsonElement codes = daily.GetProperty("weather_code");
+        JsonElement maximums = daily.GetProperty("temperature_2m_max");
+        JsonElement minimums = daily.GetProperty("temperature_2m_min");
+        JsonElement precipitation = daily.GetProperty("precipitation_probability_max");
+
+        for (int i = 0; i < dates.GetArrayLength() && i < days; i++)
+        {
+            string date = dates[i].GetString() ?? string.Empty;
+
+            if (DateTime.TryParseExact(date, "yyyy-MM-dd",
+                    CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime parsed))
+            {
+                date = parsed.ToString("dd.MM");
+            }
+
+            string chance = precipitation[i].ValueKind == JsonValueKind.Number
+                ? $", осадки {precipitation[i].GetDouble():0}%"
+                : string.Empty;
+
+            text.AppendLine(
+                $"{date}: {minimums[i].GetDouble():0.#}…{maximums[i].GetDouble():0.#} °C, " +
+                $"{Describe(codes[i].GetInt32())}{chance}");
+        }
+
+        return text.ToString().TrimEnd();
+    }
+
+    private static double Number(JsonElement element, string name) =>
+        element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Number
+            ? value.GetDouble()
+            : 0;
+
+    private static int Code(JsonElement element, string name) =>
+        element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Number
+            ? value.GetInt32()
+            : -1;
+
+    private static string Describe(int code) => code switch
+    {
+        0 => "ясно",
+        1 => "преимущественно ясно",
+        2 => "переменная облачность",
+        3 => "пасмурно",
+        45 or 48 => "туман",
+        51 or 53 or 55 => "морось",
+        56 or 57 => "ледяная морось",
+        61 => "небольшой дождь",
+        63 => "дождь",
+        65 => "сильный дождь",
+        66 or 67 => "ледяной дождь",
+        71 => "небольшой снег",
+        73 => "снег",
+        75 => "сильный снег",
+        77 => "снежная крупа",
+        80 or 81 or 82 => "ливень",
+        85 or 86 => "снегопад",
+        95 => "гроза",
+        96 or 99 => "гроза с градом",
+        _ => "без описания"
+    };
+
+    private static HttpClient CreateClient()
+    {
+        var client = new HttpClient(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            ConnectTimeout = TimeSpan.FromSeconds(10)
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(20)
+        };
+
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("AIChatBotSimple/1.0");
+        return client;
+    }
+
+    private sealed record GeoPlace(
+        string Name,
+        string? Country,
+        string? Admin,
+        double Latitude,
+        double Longitude)
+    {
+        public string DisplayName => string.Join(", ",
+            new[] { Name, Admin, Country }
+                .Where(part => !string.IsNullOrWhiteSpace(part))
+                .Distinct());
     }
 }

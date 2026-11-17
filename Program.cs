@@ -149,13 +149,17 @@ var searchToolInstance = new WebSearchTool(tavilyServiceUrl, tavilyApiKey);
 var pageToolInstance = new WebPageTool();
 var dateTimeToolInstance = new DateTimeTool(timeZone);
 var calculatorToolInstance = new CalculatorTool();
+var currencyToolInstance = new CurrencyTool();
+var weatherToolInstance = new WeatherTool();
 
 List<AITool> tools = new()
 {
     AIFunctionFactory.Create(searchToolInstance.SearchTheWebAsync),
     AIFunctionFactory.Create(pageToolInstance.FetchWebPage),
     AIFunctionFactory.Create(dateTimeToolInstance.GetCurrentDateTime),
-    AIFunctionFactory.Create(calculatorToolInstance.Calculate)
+    AIFunctionFactory.Create(calculatorToolInstance.Calculate),
+    AIFunctionFactory.Create(currencyToolInstance.GetCurrencyRate),
+    AIFunctionFactory.Create(weatherToolInstance.GetWeather)
 };
 
 Dictionary<string, AIFunction> functionsByName = tools
