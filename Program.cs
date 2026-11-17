@@ -575,6 +575,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
             // Запросы к модели идут циклом: она может вызвать несколько инструментов
             ChatOptions options = BuildChatOptions(session.Provider);
             string aiAnswer = string.Empty;
+            List<DataContent> generatedImages = new();
 
             for (int step = 0; step < maxToolSteps; step++)
             {
@@ -590,7 +591,9 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
 
                 if (calls.Count == 0)
                 {
-                    aiAnswer = response.Messages.FirstOrDefault()?.Text ?? string.Empty;
+                    ChatMessage? answer = response.Messages.FirstOrDefault();
+                    aiAnswer = answer?.Text ?? string.Empty;
+                    generatedImages = answer?.Contents.OfType<DataContent>().ToList() ?? new List<DataContent>();
                     break;
                 }
 
@@ -636,7 +639,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
                 session.History.Add(new Microsoft.Extensions.AI.ChatMessage(
                     Microsoft.Extensions.AI.ChatRole.Assistant, aiAnswer));
             }
-            else
+            else if (generatedImages.Count == 0)
             {
                 Log.Write("Ответ не получен");
 
@@ -645,6 +648,17 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
                     text: "Модель не дала ответ.",
                     cancellationToken: ct
                 );
+            }
+
+            // GigaChat вернул сгенерированные изображения
+            foreach (DataContent generated in generatedImages)
+            {
+                using var imageStream = new MemoryStream(generated.Data.ToArray());
+
+                await bot.SendPhoto(
+                    chatId: session.ChatId,
+                    photo: InputFile.FromStream(imageStream, "image.jpg"),
+                    cancellationToken: ct);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

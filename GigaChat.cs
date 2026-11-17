@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.AI;
 
 namespace AIChatBotSimple;
@@ -235,6 +236,10 @@ public sealed class GigaChatChatClient : IChatClient
     private readonly GigaChatFileStore _files;
     private readonly string _model;
 
+    private static readonly Regex ImageTag = new(
+        "<img\\s+src=\"([^\"]+)\"[^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public GigaChatChatClient(HttpClient http, GigaChatFileStore files, string model)
     {
         _http = http;
@@ -289,7 +294,7 @@ public sealed class GigaChatChatClient : IChatClient
                 "Не удалось связаться с GigaChat. Проверьте сеть.", 0);
         }
 
-        return ParseResponse(body);
+        return await ParseResponseAsync(body, cancellationToken);
     }
 
     public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -389,31 +394,35 @@ public sealed class GigaChatChatClient : IChatClient
     /// </summary>
     private static void AddFunctions(JsonObject payload, ChatOptions? options)
     {
-        if (options?.Tools is not { Count: > 0 } tools) return;
-
-        var functions = new JsonArray();
-
-        foreach (var tool in tools)
+        // Если в запросе есть functions, сервис видит только перечисленные функции.
+        // Поэтому встроенный text2image нужно объявлять явно, иначе модель не рисует.
+        var functions = new JsonArray
         {
-            if (tool is not AIFunction function) continue;
+            new JsonObject { ["name"] = "text2image" }
+        };
 
-            var schema = function.JsonSchema;
-            JsonNode parameters = schema.ValueKind == JsonValueKind.Undefined
-                ? new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }
-                : JsonNode.Parse(schema.GetRawText()) ?? new JsonObject();
-
-            // GigaChat принимает только одиночный type, а не ["string", "null"]
-            NormalizeSchema(parameters);
-
-            functions.Add(new JsonObject
+        if (options?.Tools is { Count: > 0 } tools)
+        {
+            foreach (var tool in tools)
             {
-                ["name"] = function.Name,
-                ["description"] = function.Description,
-                ["parameters"] = parameters
-            });
-        }
+                if (tool is not AIFunction function) continue;
 
-        if (functions.Count == 0) return;
+                var schema = function.JsonSchema;
+                JsonNode parameters = schema.ValueKind == JsonValueKind.Undefined
+                    ? new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }
+                    : JsonNode.Parse(schema.GetRawText()) ?? new JsonObject();
+
+                // GigaChat принимает только одиночный type, а не ["string", "null"]
+                NormalizeSchema(parameters);
+
+                functions.Add(new JsonObject
+                {
+                    ["name"] = function.Name,
+                    ["description"] = function.Description,
+                    ["parameters"] = parameters
+                });
+            }
+        }
 
         payload["functions"] = functions;
         payload["function_call"] = "auto";
@@ -477,7 +486,7 @@ public sealed class GigaChatChatClient : IChatClient
         }
     }
 
-    private static ChatResponse ParseResponse(string body)
+    private async Task<ChatResponse> ParseResponseAsync(string body, CancellationToken ct)
     {
         using var document = JsonDocument.Parse(body);
         var root = document.RootElement;
@@ -516,6 +525,53 @@ public sealed class GigaChatChatClient : IChatClient
             ? contentNode.GetString() ?? string.Empty
             : string.Empty;
 
-        return new ChatResponse(new ChatMessage(ChatRole.Assistant, text));
+        // GigaChat возвращает сгенерированные картинки тегом <img src="file_id">
+        var images = new List<AIContent>();
+
+        foreach (Match match in ImageTag.Matches(text))
+        {
+            byte[]? bytes = await DownloadFileAsync(match.Groups[1].Value, ct);
+
+            if (bytes is not null)
+                images.Add(new DataContent(bytes, "image/jpeg"));
+
+            text = text.Replace(match.Value, string.Empty);
+        }
+
+        if (images.Count == 0)
+            return new ChatResponse(new ChatMessage(ChatRole.Assistant, text));
+
+        var contents = new List<AIContent>
+        {
+            new TextContent(Regex.Replace(text, @"\s{2,}", " ").Trim())
+        };
+        contents.AddRange(images);
+
+        return new ChatResponse(new ChatMessage(ChatRole.Assistant, contents));
+    }
+
+    private async Task<byte[]?> DownloadFileAsync(string fileId, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+
+        try
+        {
+            using HttpResponseMessage response = await _http.GetAsync(
+                $"files/{Uri.EscapeDataString(fileId)}/content", timeout.Token);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                Log.Write($"[GIGACHAT FILE ERROR] скачивание {fileId}: {(int)response.StatusCode}");
+                return null;
+            }
+
+            return await response.Content.ReadAsByteArrayAsync(timeout.Token);
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"[GIGACHAT FILE ERROR] скачивание {fileId}: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
     }
 }
