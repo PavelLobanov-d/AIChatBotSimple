@@ -74,6 +74,13 @@ foreach (var section in providerSections)
     };
     if (provider != null)
     {
+        // Ollama получает модели из установленных, поэтому пустой список в конфиге допустим
+        if (provider.Models.Count == 0 && provider is not AIOllamaProvider)
+        {
+            Log.Write($"[CONFIG] Провайдер {provider.Name} пропущен: не задана ни одна модель в Models.");
+            continue;
+        }
+
         if (provider.Models.Count > 0)
         {
             var model = provider.Models.FirstOrDefault(m => m.ModelID == provider.DefaultModel);
@@ -590,12 +597,16 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
             string aiAnswer = string.Empty;
             List<DataContent> generatedImages = new();
 
+            bool answered = false;
             for (int step = 0; step < maxToolSteps; step++)
             {
                 ChatResponse? response = await SendWithRetryAsync(session, options, ct);
 
                 if (response == null)
+                {
+                    answered = true;
                     break;
+                }
 
                 List<FunctionCallContent> calls = response.Messages
                     .SelectMany(responseMessage => responseMessage.Contents)
@@ -607,6 +618,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
                     ChatMessage? answer = response.Messages.FirstOrDefault();
                     aiAnswer = answer?.Text ?? string.Empty;
                     generatedImages = answer?.Contents.OfType<DataContent>().ToList() ?? new List<DataContent>();
+                    answered = true;
                     break;
                 }
 
@@ -623,6 +635,15 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
                     session.History.Add(new ChatMessage(
                         ChatRole.Tool, [new FunctionResultContent(call.CallId, result)]));
                 }
+            }
+            if (!answered)
+            {
+                Log.Write("[TOOLS] лимит шагов исчерпан, финальный запрос без инструментов");
+
+                ChatResponse? finalResponse = await SendWithRetryAsync(session, new ChatOptions(), ct);
+                ChatMessage? finalAnswer = finalResponse?.Messages.FirstOrDefault();
+                aiAnswer = finalAnswer?.Text ?? string.Empty;
+                generatedImages = finalAnswer?.Contents.OfType<DataContent>().ToList() ?? new List<DataContent>();
             }
 
             // Добавляем ответ ИИ в историю (только текст, картинку дублировать не нужно)
