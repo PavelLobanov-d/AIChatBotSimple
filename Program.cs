@@ -1,4 +1,4 @@
-﻿using AIChatBotSimple;
+using AIChatBotSimple;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using System.Collections.Concurrent;
@@ -22,7 +22,7 @@ string? token = config["BotSettings:TelegramToken"];
 
 if (string.IsNullOrWhiteSpace(token))
 {
-    Console.WriteLine("[CONFIG] Не задан токен Telegram. Укажите BotSettings:TelegramToken " +
+    Log.Write("[CONFIG] Не задан токен Telegram. Укажите BotSettings:TelegramToken " +
         "в appsettings.json или переменную окружения BotSettings__TelegramToken.");
     return;
 }
@@ -82,7 +82,7 @@ foreach (var section in providerSections)
 
 if (providersList.Count == 0)
 {
-    Console.WriteLine("[CONFIG] Не найден ни один провайдер в AIProviders:AIServiceProviders.");
+    Log.Write("[CONFIG] Не найден ни один провайдер в AIProviders:AIServiceProviders.");
     return;
 }
 
@@ -141,7 +141,7 @@ try
 }
 catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
 {
-    Console.WriteLine($"[CONFIG] Часовой пояс '{timeZoneId}' не найден, использую UTC.");
+    Log.Write($"[CONFIG] Часовой пояс '{timeZoneId}' не найден, использую UTC.");
     timeZone = TimeZoneInfo.Utc;
 }
 
@@ -167,7 +167,7 @@ var botClient = new TelegramBotClient(token);
 
 using var cts = new CancellationTokenSource();
 
-Console.WriteLine($"Бот {botClient.GetMe().Result.FirstName} успешно запущен!");
+Log.Write($"Бот {botClient.GetMe().Result.FirstName} успешно запущен!");
 
 var defaultProviderInstance =
     providersList.FirstOrDefault(p => p.Name == defaultProvider) ?? providersList[0];
@@ -218,7 +218,7 @@ async Task RunInBackgroundAsync(ITelegramBotClient bot, Update update, Cancellat
     catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     catch (Exception ex)
     {
-        Console.WriteLine($"[UPDATE ERROR] {ex.GetType().Name}: {ex.Message}");
+        Log.Write($"[UPDATE ERROR] {ex.GetType().Name}: {ex.Message}");
     }
     finally
     {
@@ -244,7 +244,7 @@ using PosixSignalRegistration? sigterm = OperatingSystem.IsWindows()
         shutdown.TrySetResult();
     });
 
-Console.WriteLine("Бот работает. Остановка — Ctrl+C или SIGTERM.");
+Log.Write("Бот работает. Остановка — Ctrl+C или SIGTERM.");
 
 await shutdown.Task;
 cts.Cancel();
@@ -283,7 +283,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
 
         if (messagetext != null)
         {
-            Console.WriteLine($"Получено сообщение от {session.ChatId}: {messagetext}");
+            Log.Write($"Получено сообщение от {session.ChatId}: {messagetext}");
             // ПЕРЕХВАТЫВАЕМ КОМАНДЫ ИЗ КНОПОК
             switch (messagetext)
             {
@@ -403,7 +403,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
 
                 if (fileInfo.FilePath != null)
                 {
-                    Console.WriteLine($"Отправлен файл изображения: {fileInfo.FilePath}");
+                    Log.Write($"Отправлен файл изображения: {fileInfo.FilePath}");
                     // 3. Скачиваем файл в поток памяти memoryStream
                     using var ms = new MemoryStream();
                     await bot.DownloadFile(fileInfo.FilePath, ms, cancellationToken: ct);
@@ -417,7 +417,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"Ошибка при загрузке фото: {ex.Message}");
+                Log.Write($"Ошибка при загрузке фото: {ex.Message}");
                 await bot.SendMessage(session.ChatId, "Не удалось загрузить изображение. Попробуйте еще раз.", cancellationToken: ct);
                 return;
             }
@@ -432,7 +432,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
 
                 if (fileInfo.FilePath != null)
                 {
-                    Console.WriteLine($"Отправлен файл: {fileInfo.FilePath}");
+                    Log.Write($"Отправлен файл: {fileInfo.FilePath}");
                     // 2. Скачиваем файл в поток памяти memoryStream
                     using var ms = new MemoryStream();
                     await bot.DownloadFile(fileInfo.FilePath, ms, cancellationToken: ct);
@@ -446,7 +446,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"Ошибка при загрузке файла: {ex.Message}");
+                Log.Write($"Ошибка при загрузке файла: {ex.Message}");
                 await bot.SendMessage(session.ChatId, "Не удалось загрузить файл. Попробуйте еще раз.", cancellationToken: ct);
                 return;
             }
@@ -495,7 +495,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
                     break;
                 }
 
-                Console.WriteLine($"[TOOLS] шаг {step + 1}: " +
+                Log.Write($"[TOOLS] шаг {step + 1}: " +
                     string.Join(", ", calls.Select(call => call.Name)));
 
                 session.History.Add(new ChatMessage(
@@ -539,7 +539,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
             }
             else
             {
-                Console.WriteLine($"Ответ для {session.ChatId} не получен");
+                Log.Write($"Ответ для {session.ChatId} не получен");
 
                 await bot.SendMessage(
                     chatId: session.ChatId,
@@ -551,12 +551,12 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Остановка бота: токен уже отменён, писать пользователю бессмысленно
-            Console.WriteLine($"[CANCEL] запрос для {session.ChatId} прерван через " +
+            Log.Write($"[CANCEL] запрос для {session.ChatId} прерван через " +
                 $"{(Environment.TickCount64 - aiStarted) / 1000.0:0.0} с");
         }
         catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
         {
-            Console.WriteLine($"[TIMEOUT] {session.ChatId}: " +
+            Log.Write($"[TIMEOUT] {session.ChatId}: " +
                 $"{(Environment.TickCount64 - aiStarted) / 1000.0:0.0} с, {ex.Message}");
 
             await bot.SendMessage(
@@ -566,7 +566,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         }
         catch (AIException ex)
         {
-            Console.WriteLine(ex.Message);
+            Log.Write(ex.Message);
             await bot.SendMessage(
                 chatId: session.ChatId,
                 text: ex.Message,
@@ -574,7 +574,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Ошибка при обработке ({ex.GetType().Name}): {ex.Message}");
+            Log.Write($"Ошибка при обработке ({ex.GetType().Name}): {ex.Message}");
             await bot.SendMessage(
                 chatId: session.ChatId,
                 text: "Произошла ошибка при обращении к ИИ.",
@@ -584,7 +584,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
     else if (update.CallbackQuery is { } callbackQuery)
     {
         string command = callbackQuery.Data!; // Получаем тот самый "clear_memory" или "help_info"
-        Console.WriteLine($"Получена команда от {session.ChatId}: {command}");
+        Log.Write($"Получена команда от {session.ChatId}: {command}");
 
         try
         {
@@ -602,7 +602,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Ошибка при обработке: {ex.Message}");
+            Log.Write($"Ошибка при обработке: {ex.Message}");
             await bot.SendMessage(
                 chatId: session.ChatId,
                 text: "Произошла ошибка при обращении к ИИ.",
@@ -615,7 +615,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
 // Функция обработки ошибок самого Telegram-бота (например, пропал интернет)
 Task HandleErrorAsync(ITelegramBotClient bot, Exception exception, CancellationToken ct)
 {
-    Console.WriteLine($"Ошибка Telegram API: {exception.Message}");
+    Log.Write($"Ошибка Telegram API: {exception.Message}");
     return Task.CompletedTask;
 }
 
@@ -627,7 +627,7 @@ async Task ClearChatHistoryAsync(
     if (session.History.Count > 1)
         session.History.RemoveRange(1, session.History.Count - 1);
 
-    Console.WriteLine($"История чата {session.ChatId} сброшена.");
+    Log.Write($"История чата {session.ChatId} сброшена.");
     await bot.SendMessage(session.ChatId, "🧹 Ваша история чата сброшена.", cancellationToken: ct);
     return;
 }
@@ -738,7 +738,7 @@ async Task<string> InvokeToolAsync(FunctionCallContent call, CancellationToken c
     }
     catch (Exception ex)
     {
-        Console.WriteLine($"[TOOL ERROR] {call.Name}: {ex.Message}");
+        Log.Write($"[TOOL ERROR] {call.Name}: {ex.Message}");
         return $"Инструмент {call.Name} вернул ошибку: {ex.Message}";
     }
 }

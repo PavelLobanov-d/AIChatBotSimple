@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.AI;
+using Microsoft.Extensions.AI;
 using OpenAI;
 using OpenAI.Chat;
 using System;
@@ -39,7 +39,7 @@ public class UniversalAiService
             // Защита от ArgumentOutOfRangeException: проверяем
             if (response.Messages == null || response.Messages.Count == 0)
             {
-                Console.WriteLine("[AI Service Warning]: AI вернул пустой массив сообщений.");
+                Log.Write("[AI Service Warning]: AI вернул пустой массив сообщений.");
                 return null;
             }
 
@@ -85,12 +85,12 @@ public class UniversalAiService
                     errorMessage += $"код {ex.Status}: {ex.Message}";
                     break;
             }
-            Console.WriteLine(ex.Message);
+            Log.Write(ex.Message);
             throw new AIException($"[AI Service warning]: {errorMessage}", ex.Status);
         }
         catch (ArgumentOutOfRangeException ex) when (ex.ParamName == "index")
         {
-            Console.WriteLine("[AI Service Critical]: OpenRouter прислал пустой/невалидный JSON (нет choices). Модель перегружена или недоступна.");
+            Log.Write("[AI Service Critical]: OpenRouter прислал пустой/невалидный JSON (нет choices). Модель перегружена или недоступна.");
 
             // Вместо падения возвращаем null, чтобы вызывающий код обработал это корректно
             return null;
@@ -107,7 +107,7 @@ public class UniversalAiService
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[AI Service System Error] {ex.GetType().Name}: {ex.Message}");
+            Log.Write($"[AI Service System Error] {ex.GetType().Name}: {ex.Message}");
             throw;
         }
     }

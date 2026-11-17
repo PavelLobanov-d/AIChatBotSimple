@@ -1,4 +1,4 @@
-﻿using HtmlAgilityPack;
+using HtmlAgilityPack;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using System.ComponentModel;
@@ -35,7 +35,7 @@ internal class WebSearchTool
     public async Task<string> SearchTheWebAsync(
         [Description("Четкий поисковый запрос (например: 'Курс доллара на сегодня' или 'Новости космоса 2026')")] string query, CancellationToken cancellation = default)
     {
-        Console.WriteLine($"\n[SYSTEM LOG] Модель вызвала инструмент поиска для запроса: '{query}'");
+        Log.Write($"[SYSTEM LOG] Модель вызвала инструмент поиска для запроса: '{query}'");
 
         try
         {
@@ -68,12 +68,12 @@ internal class WebSearchTool
         }
         catch (HttpRequestException httpEx)
         {
-            Console.WriteLine($"[WEB SEARCH HTTP ERROR] Код: {httpEx.StatusCode}, Ошибка: {httpEx.Message}");
+            Log.Write($"[WEB SEARCH HTTP ERROR] Код: {httpEx.StatusCode}, Ошибка: {httpEx.Message}");
             return $"Ошибка сети при поиске: {httpEx.Message}. Проверьте правильность API-ключа.";
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[WEB SEARCH ERROR] Ошибка: {ex.Message}");
+            Log.Write($"[WEB SEARCH ERROR] Ошибка: {ex.Message}");
             return $"Не удалось получить данные из интернета из-за ошибки сети: {ex.Message}";
         }
     }

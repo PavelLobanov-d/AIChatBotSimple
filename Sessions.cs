@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.AI;
+using Microsoft.Extensions.AI;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -112,7 +112,7 @@ public sealed class SessionStore
             if (_sessions.TryGetValue(chatId, out var current) && ReferenceEquals(current, session))
             {
                 _sessions.TryRemove(chatId, out _);
-                Console.WriteLine($"[SESSIONS] сессия {chatId} закрыта по времени ожидания");
+                Log.Write($"[SESSIONS] сессия {chatId} закрыта по времени ожидания");
             }
         }
         finally

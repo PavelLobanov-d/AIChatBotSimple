@@ -167,7 +167,7 @@ public sealed class GigaChatFileStore
 
         if (!response.IsSuccessStatusCode)
         {
-            Console.WriteLine($"[GIGACHAT FILE ERROR] {(int)response.StatusCode}: {body}");
+            Log.Write($"[GIGACHAT FILE ERROR] {(int)response.StatusCode}: {body}");
             throw new UniversalAiService.AIException(
                 "GigaChat не принял файл. Подробности в консоли.",
                 (int)response.StatusCode);
@@ -271,7 +271,7 @@ public sealed class GigaChatChatClient : IChatClient
 
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[GIGACHAT ERROR] {(int)response.StatusCode}: {body}");
+                Log.Write($"[GIGACHAT ERROR] {(int)response.StatusCode}: {body}");
                 throw new UniversalAiService.AIException(
                     $"GigaChat вернул код {(int)response.StatusCode}. Подробности в консоли.",
                     (int)response.StatusCode);
@@ -284,7 +284,7 @@ public sealed class GigaChatChatClient : IChatClient
         }
         catch (HttpRequestException ex)
         {
-            Console.WriteLine($"[GIGACHAT NETWORK ERROR] {ex.Message}");
+            Log.Write($"[GIGACHAT NETWORK ERROR] {ex.Message}");
             throw new UniversalAiService.AIException(
                 "Не удалось связаться с GigaChat. Проверьте сеть.", 0);
         }
