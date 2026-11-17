@@ -151,6 +151,7 @@ var dateTimeToolInstance = new DateTimeTool(timeZone);
 var calculatorToolInstance = new CalculatorTool();
 var currencyToolInstance = new CurrencyTool();
 var weatherToolInstance = new WeatherTool();
+var converterToolInstance = new UnitConverterTool();
 
 List<AITool> tools = new()
 {
@@ -159,7 +160,8 @@ List<AITool> tools = new()
     AIFunctionFactory.Create(dateTimeToolInstance.GetCurrentDateTime),
     AIFunctionFactory.Create(calculatorToolInstance.Calculate),
     AIFunctionFactory.Create(currencyToolInstance.GetCurrencyRate),
-    AIFunctionFactory.Create(weatherToolInstance.GetWeather)
+    AIFunctionFactory.Create(weatherToolInstance.GetWeather),
+    AIFunctionFactory.Create(converterToolInstance.ConvertUnits)
 };
 
 Dictionary<string, AIFunction> functionsByName = tools

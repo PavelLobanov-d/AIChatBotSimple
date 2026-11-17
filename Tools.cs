@@ -716,3 +716,135 @@ public sealed class WeatherTool
                 .Distinct());
     }
 }
+
+/// <summary>
+/// Перевод единиц измерения.
+/// </summary>
+public sealed class UnitConverterTool
+{
+    private const string Length = "длина";
+    private const string Mass = "масса";
+    private const string Temperature = "температура";
+    private const string Area = "площадь";
+    private const string Volume = "объём";
+    private const string Speed = "скорость";
+    private const string Data = "данные";
+    private const string Time = "время";
+
+    private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
+
+    private static readonly Dictionary<string, Unit> Units = BuildUnits();
+
+    [Description("Переводит число из одной единицы измерения в другую: длина, масса, температура, площадь, объём, скорость, данные, время.")]
+    public string ConvertUnits(
+        [Description("Числовое значение, например 12.5")] double value,
+        [Description("Исходная единица: км, м, кг, C, F, литр, мб, км/ч")] string from,
+        [Description("Целевая единица: мили, футы, фунты, F, C, галлоны, гб, м/с")] string to)
+    {
+        string fromKey = Normalize(from);
+        string toKey = Normalize(to);
+
+        if (fromKey.Length == 0 || toKey.Length == 0)
+            return "Укажите исходную и целевую единицы.";
+
+        if (!Units.TryGetValue(fromKey, out Unit? source))
+            return $"Единица «{from}» не найдена.";
+
+        if (!Units.TryGetValue(toKey, out Unit? target))
+            return $"Единица «{to}» не найдена.";
+
+        if (source.Dimension != target.Dimension)
+            return $"Это разные величины: {source.Dimension} и {target.Dimension}.";
+
+        double baseValue = value * source.Factor + source.Offset;
+        double result = (baseValue - target.Offset) / target.Factor;
+
+        return $"{Format(value)} {from.Trim()} = {Format(result)} {to.Trim()}";
+    }
+
+    private static string Format(double value) => value.ToString("0.######", Ru);
+
+    private static string Normalize(string unit) =>
+        (unit ?? string.Empty).Trim().ToLowerInvariant()
+            .Replace("°", string.Empty)
+            .Replace("²", "2")
+            .Replace("³", "3")
+            .Replace(".", string.Empty);
+
+    private static Dictionary<string, Unit> BuildUnits()
+    {
+        var units = new Dictionary<string, Unit>(StringComparer.OrdinalIgnoreCase);
+
+        // База — метр
+        Add(units, Length, 1000, 0, "км", "km", "километр", "километры", "kilometer");
+        Add(units, Length, 1, 0, "м", "m", "метр", "метры", "meter");
+        Add(units, Length, 0.01, 0, "см", "cm", "сантиметр", "сантиметры");
+        Add(units, Length, 0.001, 0, "мм", "mm", "миллиметр", "миллиметры");
+        Add(units, Length, 1609.344, 0, "миля", "мили", "миль", "mile", "miles", "mi");
+        Add(units, Length, 0.9144, 0, "ярд", "ярды", "yard", "yards", "yd");
+        Add(units, Length, 0.3048, 0, "фут", "футы", "foot", "feet", "ft");
+        Add(units, Length, 0.0254, 0, "дюйм", "дюймы", "inch", "inches", "in");
+
+        // База — килограмм
+        Add(units, Mass, 1000, 0, "т", "тонна", "тонны", "ton", "tonne");
+        Add(units, Mass, 1, 0, "кг", "kg", "килограмм", "килограммы");
+        Add(units, Mass, 0.001, 0, "г", "g", "грамм", "граммы", "gram");
+        Add(units, Mass, 0.000001, 0, "мг", "mg", "миллиграмм", "миллиграммы");
+        Add(units, Mass, 0.45359237, 0, "фунт", "фунты", "lb", "lbs", "pound");
+        Add(units, Mass, 0.028349523125, 0, "унция", "унции", "oz", "ounce");
+
+        // База — градус Цельсия
+        Add(units, Temperature, 1, 0, "c", "ц", "цельсий", "цельсия");
+        Add(units, Temperature, 5d / 9d, -160d / 9d, "f", "ф", "фаренгейт", "фаренгейта");
+        Add(units, Temperature, 1, -273.15, "k", "к", "кельвин", "кельвина", "kelvin");
+
+        // База — квадратный метр
+        Add(units, Area, 1000000, 0, "км2", "km2", "квадратный километр");
+        Add(units, Area, 1, 0, "м2", "m2", "квадратный метр");
+        Add(units, Area, 10000, 0, "га", "гектар", "гектары", "hectare");
+        Add(units, Area, 4046.8564224, 0, "акр", "акры", "acre");
+        Add(units, Area, 0.09290304, 0, "фут2", "ft2", "квадратный фут");
+
+        // База — литр
+        Add(units, Volume, 1000, 0, "м3", "m3", "кубический метр");
+        Add(units, Volume, 1, 0, "л", "l", "литр", "литры", "liter", "litre");
+        Add(units, Volume, 0.001, 0, "мл", "ml", "миллилитр", "миллилитры");
+        Add(units, Volume, 3.785411784, 0, "галлон", "галлоны", "gallon", "gal");
+        Add(units, Volume, 0.473176473, 0, "пинта", "пинты", "pint");
+
+        // База — метр в секунду
+        Add(units, Speed, 1, 0, "м/с", "m/s", "метр в секунду", "метры в секунду");
+        Add(units, Speed, 1d / 3.6d, 0, "км/ч", "km/h", "kph", "километр в час", "километры в час");
+        Add(units, Speed, 0.44704, 0, "миль/ч", "mph", "миля в час", "мили в час");
+        Add(units, Speed, 0.514444, 0, "узел", "узлы", "knot", "knots", "kt");
+
+        // База — байт, двоичные приставки
+        Add(units, Data, 1, 0, "байт", "байты", "b", "byte", "bytes");
+        Add(units, Data, 1024, 0, "кб", "kb", "килобайт", "килобайты");
+        Add(units, Data, 1048576, 0, "мб", "mb", "мегабайт", "мегабайты");
+        Add(units, Data, 1073741824, 0, "гб", "gb", "гигабайт", "гигабайты");
+        Add(units, Data, 1099511627776, 0, "тб", "tb", "терабайт", "терабайты");
+
+        // База — секунда
+        Add(units, Time, 1, 0, "с", "сек", "секунда", "секунды", "s", "sec", "second");
+        Add(units, Time, 60, 0, "мин", "минута", "минуты", "min", "minute");
+        Add(units, Time, 3600, 0, "ч", "час", "часы", "h", "hour", "hours");
+        Add(units, Time, 86400, 0, "день", "сутки", "d", "day", "days");
+        Add(units, Time, 604800, 0, "неделя", "недели", "week", "weeks");
+
+        return units;
+    }
+
+    private static void Add(
+        Dictionary<string, Unit> units,
+        string dimension,
+        double factor,
+        double offset,
+        params string[] names)
+    {
+        foreach (string name in names)
+            units[name] = new Unit(dimension, factor, offset);
+    }
+
+    private sealed record Unit(string Dimension, double Factor, double Offset);
+}
