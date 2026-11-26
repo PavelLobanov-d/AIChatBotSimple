@@ -52,6 +52,9 @@ int keepImageTurns = Math.Max(1, int.TryParse(config["BotSettings:KeepImageTurns
 int maxImageMegabytes = Math.Max(1, int.TryParse(config["BotSettings:MaxImageMegabytes"], out int mim) ? mim : 10);
 int maxDocumentMegabytes = Math.Max(1, int.TryParse(config["BotSettings:MaxDocumentMegabytes"], out int mdm) ? mdm : 20);
 const int maxDocumentChars = 20000;
+
+bool notifySessionClose =
+    !bool.TryParse(config["BotSettings:NotifySessionClose"], out bool notifyClose) || notifyClose;
 int idleMinutes = int.TryParse(config["BotSettings:SessionIdleMinutes"], out int im) ? im : 30;
 int maxSessions = int.TryParse(config["BotSettings:MaxSessions"], out int ms) ? ms : 1000;
 
@@ -190,7 +193,20 @@ var defaultProviderInstance =
     providersList.FirstOrDefault(p => p.Name == defaultProvider) ?? providersList[0];
 
 //var sessions = new SessionStore(() => new AIServiceProvider(defaultProviderInstance));
-var sessions = new SessionStore(() => CloneProvider(defaultProviderInstance), TimeSpan.FromMinutes(idleMinutes));
+Func<long, string, Task>? sessionClosedNotifier = null;
+
+if (notifySessionClose)
+{
+    sessionClosedNotifier = async (chatId, text) =>
+    {
+        await botClient.SendMessage(chatId, text);
+    };
+}
+
+var sessions = new SessionStore(
+    () => CloneProvider(defaultProviderInstance),
+    TimeSpan.FromMinutes(idleMinutes),
+    sessionClosedNotifier);
 
 //Фоновый обход
 var sweeper = Task.Run(async () =>

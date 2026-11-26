@@ -49,11 +49,16 @@ public sealed class SessionStore
     private readonly ConcurrentDictionary<long, ChatSession> _sessions = new();
     private readonly Func<AIServiceProvider> _providerFactory;
     private readonly TimeSpan _idleTimeout;
+    private readonly Func<long, string, Task>? _onEvict;
 
-    public SessionStore(Func<AIServiceProvider> providerFactory, TimeSpan idleTimeout)
+    public SessionStore(
+        Func<AIServiceProvider> providerFactory,
+        TimeSpan idleTimeout,
+        Func<long, string, Task>? onEvict = null)
     {
         _providerFactory = providerFactory;
         _idleTimeout = idleTimeout;
+        _onEvict = onEvict;
     }
 
     // Ключ не создаётся дважды: GetOrAdd атомарен
@@ -93,7 +98,7 @@ public sealed class SessionStore
         foreach (var (chatId, session) in _sessions)
         {
             if (now - session.LastActivity < _idleTimeout) continue;
-            TryEvict(chatId, session);
+            TryEvict(chatId, session, idle: true);
         }
     }
 
@@ -104,24 +109,52 @@ public sealed class SessionStore
         if (excess <= 0) return;
 
         foreach (var pair in _sessions.OrderBy(p => p.Value.LastActivity).Take(excess))
-            TryEvict(pair.Key, pair.Value);
+            TryEvict(pair.Key, pair.Value, idle: false);
     }
 
-    private void TryEvict(long chatId, ChatSession session)
+    private void TryEvict(long chatId, ChatSession session, bool idle)
     {
         // Занятую сессию не трогаем: пользователь ждёт ответа
         if (!session.Gate.Wait(0)) return;
+
+        bool removed = false;
+
         try
         {
             if (_sessions.TryGetValue(chatId, out var current) && ReferenceEquals(current, session))
             {
                 _sessions.TryRemove(chatId, out _);
-                Log.Write($"[SESSIONS] сессия {chatId} закрыта по времени ожидания");
+                removed = true;
+
+                Log.Write($"[SESSIONS] сессия {chatId} закрыта по " +
+                    (idle ? "таймауту" : "лимиту"));
             }
         }
         finally
         {
             session.Gate.Release();
+        }
+
+        if (!removed || _onEvict is null)
+            return;
+
+        string text = idle
+            ? $"Диалог закрыт из-за неактивности более {_idleTimeout.TotalMinutes:0} мин. " +
+              "История очищена, следующее сообщение начнёт новый диалог."
+            : "Диалог закрыт: достигнут лимит активных сессий. История очищена.";
+
+        _ = NotifyEvictedAsync(chatId, text);
+    }
+
+    private async Task NotifyEvictedAsync(long chatId, string text)
+    {
+        try
+        {
+            await _onEvict!(chatId, text);
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"[SESSIONS] не удалось уведомить {chatId}: {ex.GetType().Name}: {ex.Message}");
         }
     }
 }
