@@ -7,8 +7,8 @@ on:
     branches: [ main ]
 
 jobs:
-  build-and-lint:
-    name: Build & Format Check
+  build-lint-test:
+    name: Build, Format & Unit Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -21,13 +21,16 @@ jobs:
           dotnet-version: '9.0.x'
 
       - name: Restore dependencies
-        run: dotnet restore AIChatBotSimple.csproj
+        run: dotnet restore tests/AIChatBotSimple.Tests/AIChatBotSimple.Tests.csproj
 
       - name: Check code formatting (Linter)
-        run: dotnet format AIChatBotSimple.csproj --verify-no-changes --verbosity diagnostic
+        run: dotnet format AIChatBotSimple.csproj --verify-no-changes
 
-      - name: Build project
-        run: dotnet build AIChatBotSimple.csproj --configuration Release --no-restore
+      - name: Build solution
+        run: dotnet build tests/AIChatBotSimple.Tests/AIChatBotSimple.Tests.csproj --configuration Release --no-restore
+
+      - name: Run Unit & Integration tests
+        run: dotnet test tests/AIChatBotSimple.Tests/AIChatBotSimple.Tests.csproj --configuration Release --no-build --verbosity normal
 
   docker-build:
     name: Verify Docker Image Build
