@@ -204,7 +204,7 @@ if (notifySessionClose)
 }
 
 var sessions = new SessionStore(
-    () => CloneProvider(defaultProviderInstance),
+    () => ChatHelpers.CloneProvider(defaultProviderInstance),
     TimeSpan.FromMinutes(idleMinutes),
     sessionClosedNotifier);
 
@@ -375,7 +375,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
                             string messageText = "";
                             try
                             {
-                                session.Provider = CloneProvider(provider);
+                                session.Provider = ChatHelpers.CloneProvider(provider);
                                 session.Provider.OnSelect();
                                 messageText = $"Вы выбрали провайдера: {provider.Description}";
                             }
@@ -424,7 +424,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         string userPrompt = message.Text ?? message.Caption
             ?? (isImage ? "Опиши, что на изображении." : "Прочитай документ и ответь по его содержанию.");
 
-        if (!session.Provider.SupportsImageGeneration && LooksLikeImageRequest(userPrompt))
+        if (!session.Provider.SupportsImageGeneration && ChatHelpers.LooksLikeImageRequest(userPrompt))
         {
             await bot.SendMessage(
                 chatId: session.ChatId,
@@ -580,7 +580,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         }
 
         // Ограничиваем историю (например, храним последние maxHistoryLength сообщений), чтобы память не переполнялась
-        TrimHistory(session.History, maxTurns);
+        ChatHelpers.TrimHistory(session.History, maxTurns);
         int historyBeforeTurn = session.History.Count;
 
         long aiStarted = Environment.TickCount64;
@@ -607,7 +607,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
             }
             var userChatMessage = new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.User, chatMessageContents);
             session.History.Add(userChatMessage);
-            StripOldAttachments(session.History, keepImageTurns);
+            ChatHelpers.StripOldAttachments(session.History, keepImageTurns);
             // Запросы к модели идут циклом: она может вызвать несколько инструментов
             ChatOptions options = BuildChatOptions(session.Provider);
             string aiAnswer = string.Empty;
@@ -671,7 +671,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
                 }
                 else if (aiAnswer.Length <= limitPerMessage * maxPartsMessage)
                 {
-                    var parts = SplitForTelegram(aiAnswer, limitPerMessage).ToList();
+                    var parts = ChatHelpers.SplitForTelegram(aiAnswer, limitPerMessage).ToList();
                     for (int p = 0; p < parts.Count; p++)
                     {
                         await bot.SendMessage(session.ChatId, parts[p], cancellationToken: ct);
@@ -714,13 +714,13 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Остановка бота: токен уже отменён, писать пользователю бессмысленно
-            RollbackTurn(session.History, historyBeforeTurn);
+            ChatHelpers.RollbackTurn(session.History, historyBeforeTurn);
             Log.Write($"[CANCEL] запрос прерван через " +
                 $"{(Environment.TickCount64 - aiStarted) / 1000.0:0.0} с");
         }
         catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
         {
-            RollbackTurn(session.History, historyBeforeTurn);
+            ChatHelpers.RollbackTurn(session.History, historyBeforeTurn);
             Log.Write($"[TIMEOUT] " +
                 $"{(Environment.TickCount64 - aiStarted) / 1000.0:0.0} с, {ex.Message}");
 
@@ -731,7 +731,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         }
         catch (AIException ex)
         {
-            RollbackTurn(session.History, historyBeforeTurn);
+            ChatHelpers.RollbackTurn(session.History, historyBeforeTurn);
             Log.Write(ex.Message);
             await bot.SendMessage(
                 chatId: session.ChatId,
@@ -740,7 +740,7 @@ async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? me
         }
         catch (Exception ex)
         {
-            RollbackTurn(session.History, historyBeforeTurn);
+            ChatHelpers.RollbackTurn(session.History, historyBeforeTurn);
             Log.Write($"Ошибка при обработке ({ex.GetType().Name}): {ex.Message}");
             await bot.SendMessage(
                 chatId: session.ChatId,
@@ -830,61 +830,6 @@ bool TryResolveChat(Update update, out long chatId, out Telegram.Bot.Types.Messa
     return false;
 }
 
-AIServiceProvider CloneProvider(AIServiceProvider src) => src switch
-{
-    AIOllamaProvider => new AIOllamaProvider
-    {
-        Name = src.Name,
-        Description = src.Description,
-        Endpoint = src.Endpoint,
-        APIKey = src.APIKey,
-        DefaultModel = src.DefaultModel,
-        ClassName = src.ClassName,
-        Models = src.Models.ToList(),
-        KeyboardModelSelect = src.KeyboardModelSelect
-    },
-    AIGigaChatProvider gigaChat => new AIGigaChatProvider
-    {
-        Name = gigaChat.Name,
-        Description = gigaChat.Description,
-        Endpoint = gigaChat.Endpoint,
-        APIKey = gigaChat.APIKey,
-        DefaultModel = gigaChat.DefaultModel,
-        ClassName = gigaChat.ClassName,
-        Scope = gigaChat.Scope,
-        Models = gigaChat.Models.ToList(),
-        KeyboardModelSelect = gigaChat.KeyboardModelSelect
-    },
-    _ => new AIOpenAIProvider
-    {
-        Name = src.Name,
-        Description = src.Description,
-        Endpoint = src.Endpoint,
-        APIKey = src.APIKey,
-        DefaultModel = src.DefaultModel,
-        ClassName = src.ClassName,
-        Models = src.Models.ToList(),
-        KeyboardModelSelect = src.KeyboardModelSelect
-    }
-};
-
-// Похоже ли сообщение на просьбу нарисовать картинку
-static bool LooksLikeImageRequest(string text)
-{
-    string value = text.ToLowerInvariant();
-
-    string[] markers =
-    {
-        "нарисуй", "нарисуйте", "нарисуешь", "нарисовать", "перерисуй", "перерисуйте",
-        "сгенерируй картинку", "сгенерируй изображение", "сгенерируй рисунок",
-        "сделай картинку", "сделай изображение", "сделай рисунок",
-        "изобрази ",
-        "draw ", "generate an image", "generate image", "create an image", "create image", "paint "
-    };
-
-    return markers.Any(marker => value.Contains(marker));
-}
-
 // Инструмент поиска передаём только тем провайдерам, которые принимают формат OpenAI
 ChatOptions BuildChatOptions(AIServiceProvider provider) => new()
 {
@@ -925,98 +870,4 @@ async Task<string> InvokeToolAsync(FunctionCallContent call, CancellationToken c
         Log.Write($"[TOOL ERROR] {call.Name}: {ex.Message}");
         return $"Инструмент {call.Name} вернул ошибку: {ex.Message}";
     }
-}
-
-// Оставляет системный промпт и последние maxTurns оборотов.
-// Оборот начинается с сообщения User.
-static void TrimHistory(List<ChatMessage> history, int maxTurns)
-{
-    if (maxTurns <= 0 || history.Count <= 1) return;
-
-    // Индексы начал оборотов
-    var turnStarts = new List<int>();
-    for (int i = 1; i < history.Count; i++)
-    {
-        if (history[i].Role == ChatRole.User)
-            turnStarts.Add(i);
-    }
-
-    if (turnStarts.Count <= maxTurns) return;
-
-    // Граница нового начала: первый оборот, который остаётся
-    int cut = turnStarts[turnStarts.Count - maxTurns];
-
-    history.RemoveRange(1, cut - 1);
-}
-
-// Удаляет сообщения оборота, начиная с индекса count, после ошибки запроса.
-static void RollbackTurn(List<ChatMessage> history, int count)
-{
-    if (history.Count > count)
-        history.RemoveRange(count, history.Count - count);
-}
-
-//Очищает вложения в истории чата, оставляя только последние keepLastTurns оборотов.
-static void StripOldAttachments(List<ChatMessage> history, int keepLastTurns = 1)
-{
-    var turnStarts = new List<int>();
-    for (int i = 1; i < history.Count; i++)
-        if (history[i].Role == ChatRole.User) turnStarts.Add(i);
-
-    if (turnStarts.Count <= keepLastTurns) return;
-
-    int cut = turnStarts[^keepLastTurns]; // с этого индекса вложения сохраняем
-
-    for (int i = 1; i < cut; i++)
-    {
-        var message = history[i];
-        if (!message.Contents.Any(c => c is DataContent)) continue;
-
-        var contents = message.Contents
-            .Select(c => c is DataContent
-                ? (AIContent)new TextContent("[вложение удалено из контекста]")
-                : c)
-            .ToList();
-
-        history[i] = new ChatMessage(message.Role, contents);
-    }
-}
-
-static IEnumerable<string> SplitForTelegram(string text, int limit)
-{
-    int start = 0;
-
-    while (start < text.Length)
-    {
-        int end = Math.Min(start + limit, text.Length);
-
-        if (end < text.Length)
-        {
-            // Не разрывать суррогатную пару: эмодзи станет «квадратиком»
-            if (char.IsLowSurrogate(text[end]))
-                end--;
-
-            end = FindBreak(text, start, end);
-        }
-
-        yield return text[start..end].TrimEnd();
-        start = end;
-
-        while (start < text.Length && char.IsWhiteSpace(text[start]))
-            start++;
-    }
-}
-
-static int FindBreak(string text, int start, int end)
-{
-    int floor = Math.Max(start, end - 1000);
-
-    foreach (string separator in new[] { "\n\n", "\n", ". ", "! ", "? ", " " })
-    {
-        int index = text.LastIndexOf(separator, end - 1, end - floor, StringComparison.Ordinal);
-        if (index > start)
-            return Math.Min(end, index + separator.Length);
-    }
-
-    return end;
 }

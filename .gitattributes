@@ -1,2 +1,3 @@
 *.crt -text
 *.pem -text
+*.pdf binary

@@ -17,3 +17,4 @@ obj/
 
 # Прочее
 *.log
+TestResults/

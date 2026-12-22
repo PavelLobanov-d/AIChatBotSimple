@@ -9,5 +9,6 @@ obj/
 appsettings.json
 appsettings.*.json
 credentials/
+tests/
 Dockerfile
 docker-compose.yml
