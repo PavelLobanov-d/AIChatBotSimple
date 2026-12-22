@@ -6,9 +6,13 @@ on:
   pull_request:
     branches: [ main ]
 
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
 jobs:
-  build-lint-test:
-    name: Build, Format & Unit Tests
+  lint-and-build:
+    name: Format Check & Release Build
     runs-on: ubuntu-latest
 
     steps:
@@ -19,18 +23,51 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '9.0.x'
+          cache: true
+          cache-dependency-path: '**/*.csproj'
 
       - name: Restore dependencies
-        run: dotnet restore tests/AIChatBotSimple.Tests/AIChatBotSimple.Tests.csproj
+        run: dotnet restore AIChatBotSimple.slnx
 
       - name: Check code formatting (Linter)
-        run: dotnet format AIChatBotSimple.csproj --verify-no-changes
+        run: dotnet format AIChatBotSimple.slnx --verify-no-changes
 
       - name: Build solution
-        run: dotnet build tests/AIChatBotSimple.Tests/AIChatBotSimple.Tests.csproj --configuration Release --no-restore
+        run: dotnet build AIChatBotSimple.slnx --configuration Release --no-restore
 
-      - name: Run Unit & Integration tests
-        run: dotnet test tests/AIChatBotSimple.Tests/AIChatBotSimple.Tests.csproj --configuration Release --no-build --verbosity normal
+  tests:
+    name: Run ${{ matrix.category }} Tests
+    needs: lint-and-build # Запускаем тесты только если линтер и сборка прошли (Fail Fast)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        category: [ Unit, Integration ]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+          cache: true
+          cache-dependency-path: '**/*.csproj'
+
+      - name: Run ${{ matrix.category }} tests
+        run: >
+          dotnet test tests/AIChatBotSimple.Tests/AIChatBotSimple.Tests.csproj
+          --configuration Release
+          --filter "Category=${{ matrix.category }}"
+          --logger "trx;LogFileName=test-results-${{ matrix.category }}.trx"
+
+      - name: Upload test results
+        if: always() # Сохраняем отчёт даже если тесты упали
+        uses: actions/upload-artifact@v4
+        with:
+          name: trx-results-${{ matrix.category }}
+          path: '**/TestResults/*.trx'
 
   docker-build:
     name: Verify Docker Image Build
