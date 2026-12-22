@@ -145,9 +145,9 @@ public class AIServiceProvider
                 {
                     rows.Add(row);
                     row = new List<KeyboardButton>();
-                }                
+                }
             }
-            if(row.Count > 0)
+            if (row.Count > 0)
                 rows.Add(row);
 
             //var rows = Models.Select(model => new KeyboardButton(model.Description)).Select(btn => new[] { btn }).ToList();
@@ -240,7 +240,7 @@ public class AIOllamaProvider : AIServiceProvider
         if (rowBack?.Count > 0)
         {
             KeyboardButton? buttons = rowBack.FirstOrDefault();
-            if(buttons != null)
+            if (buttons != null)
                 _keyboardModelSelect?.AddNewRow(buttons);
         }
     }

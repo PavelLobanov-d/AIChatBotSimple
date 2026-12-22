@@ -301,7 +301,7 @@ async Task HandleUpdateAsync(ITelegramBotClient bot, Update update, Cancellation
 async Task ProcessUpdateAsync(ITelegramBotClient bot, Update update, Message? message, ChatSession session, CancellationToken ct)
 {
     //если пользователь пишет впервые, создаем для него новый клиент
-    if(session.TakeFresh())
+    if (session.TakeFresh())
     {
         session.Provider.OnSelect();
         // Отправляем сообщение вместе с клавиатурой
@@ -787,8 +787,8 @@ Task HandleErrorAsync(ITelegramBotClient bot, Exception exception, CancellationT
 }
 
 async Task ClearChatHistoryAsync(
-    ITelegramBotClient bot, 
-    ChatSession session, 
+    ITelegramBotClient bot,
+    ChatSession session,
     CancellationToken ct)
 {
     if (session.History.Count > 1)
@@ -801,8 +801,8 @@ async Task ClearChatHistoryAsync(
 
 async Task HelpInfoAsync(ITelegramBotClient bot, ChatSession session, CancellationToken ct)
 {
-    await bot.SendMessage(session.ChatId, 
-        $"ℹ️ Я — чат-бот на C# (.NET 9), работающий на базе модели {session.Provider.SelectedModel.Description} через {session.Provider.Description}!", 
+    await bot.SendMessage(session.ChatId,
+        $"ℹ️ Я — чат-бот на C# (.NET 9), работающий на базе модели {session.Provider.SelectedModel.Description} через {session.Provider.Description}!",
         cancellationToken: ct);
 
     return;
