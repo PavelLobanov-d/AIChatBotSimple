@@ -1,0 +1,41 @@
+name: CI (.NET 9 & Docker)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-lint:
+    name: Build & Format Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore AIChatBotSimple.csproj
+
+      - name: Check code formatting (Linter)
+        run: dotnet format AIChatBotSimple.csproj --verify-no-changes --verbosity diagnostic
+
+      - name: Build project
+        run: dotnet build AIChatBotSimple.csproj --configuration Release --no-restore
+
+  docker-build:
+    name: Verify Docker Image Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t aichatbotsimple:${{ github.sha }} .
