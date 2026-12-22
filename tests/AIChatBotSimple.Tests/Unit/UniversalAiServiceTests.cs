@@ -4,6 +4,7 @@ using Xunit;
 
 namespace AIChatBotSimple.Tests.Unit;
 
+[Trait("Category", "Unit")]
 public class UniversalAiServiceTests
 {
     [Fact]

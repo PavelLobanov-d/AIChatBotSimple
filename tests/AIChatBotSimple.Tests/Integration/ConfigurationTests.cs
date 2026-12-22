@@ -7,6 +7,7 @@ namespace AIChatBotSimple.Tests.Integration;
 /// <summary>
 /// Проверяет, что шаблон конфигурации читается кодом без ошибок.
 /// </summary>
+[Trait("Category", "Integration")]
 public class ConfigurationTests
 {
     private static readonly List<AIServiceProvider> Providers = LoadProviders();

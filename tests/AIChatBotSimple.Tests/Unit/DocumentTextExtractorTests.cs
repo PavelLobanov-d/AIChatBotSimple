@@ -11,6 +11,7 @@ using XText = DocumentFormat.OpenXml.Spreadsheet.Text;
 
 namespace AIChatBotSimple.Tests.Unit;
 
+[Trait("Category", "Unit")]
 public class DocumentTextExtractorTests
 {
     static DocumentTextExtractorTests()

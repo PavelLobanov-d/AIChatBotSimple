@@ -3,6 +3,7 @@ using Xunit;
 
 namespace AIChatBotSimple.Tests.Integration;
 
+[Trait("Category", "Integration")]
 public class WebPageToolTests
 {
     private readonly WebPageTool _tool = new();

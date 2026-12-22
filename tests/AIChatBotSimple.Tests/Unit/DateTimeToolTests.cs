@@ -3,6 +3,7 @@ using Xunit;
 
 namespace AIChatBotSimple.Tests.Unit;
 
+[Trait("Category", "Unit")]
 public class DateTimeToolTests
 {
     private static readonly TimeZoneInfo TestZone =

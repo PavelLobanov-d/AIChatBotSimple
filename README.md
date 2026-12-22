@@ -185,6 +185,8 @@ dotnet test
 
 Основной запуск выполняет 137 тестов без интернета. Сетевые тесты без переменной окружения завершаются сразу.
 
+В CI (`.github/workflows/ci.yml`) идут две группы: `Category=Unit` (111 тестов) и `Category=Integration` (26 тестов). После тестов шаг `Ensure tests ran` проверяет, что в TRX есть результаты: пустой фильтр валит job.
+
 ```powershell
 $env:AICHATBOT_NETWORK_TESTS = "1"
 dotnet test --filter Category=Network

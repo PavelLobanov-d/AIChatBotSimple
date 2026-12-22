@@ -3,6 +3,7 @@ using Xunit;
 
 namespace AIChatBotSimple.Tests.Unit;
 
+[Trait("Category", "Unit")]
 public class UnitConverterToolTests
 {
     private readonly UnitConverterTool _converter = new();

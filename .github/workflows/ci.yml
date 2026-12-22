@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
@@ -14,13 +21,14 @@ jobs:
   lint-and-build:
     name: Format Check & Release Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup .NET 9
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '9.0.x'
           cache: true
@@ -37,8 +45,10 @@ jobs:
 
   tests:
     name: Run ${{ matrix.category }} Tests
-    needs: lint-and-build # Запускаем тесты только если линтер и сборка прошли (Fail Fast)
+    needs: lint-and-build # Тесты идут после форматирования и сборки
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+
     strategy:
       fail-fast: false
       matrix:
@@ -46,10 +56,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup .NET 9
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '9.0.x'
           cache: true
@@ -62,9 +72,20 @@ jobs:
           --filter "Category=${{ matrix.category }}"
           --logger "trx;LogFileName=test-results-${{ matrix.category }}.trx"
 
+      # dotnet test возвращает 0, если фильтр не совпал ни с одним тестом
+      - name: Ensure tests ran
+        shell: bash
+        run: |
+          results=$(grep -c '<UnitTestResult' "tests/AIChatBotSimple.Tests/TestResults/test-results-${{ matrix.category }}.trx" || true)
+          echo "${{ matrix.category }} tests executed: $results"
+          if [ "${results:-0}" -eq 0 ]; then
+            echo "::error::No ${{ matrix.category }} tests matched the filter"
+            exit 1
+          fi
+
       - name: Upload test results
         if: always() # Сохраняем отчёт даже если тесты упали
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: trx-results-${{ matrix.category }}
           path: '**/TestResults/*.trx'
@@ -72,10 +93,11 @@ jobs:
   docker-build:
     name: Verify Docker Image Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build Docker image
         run: docker build -t aichatbotsimple:${{ github.sha }} .

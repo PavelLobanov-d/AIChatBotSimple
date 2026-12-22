@@ -8,6 +8,7 @@ using Xunit;
 
 namespace AIChatBotSimple.Tests.Integration;
 
+[Trait("Category", "Integration")]
 public class GigaChatChatClientTests
 {
     [Fact]

@@ -3,6 +3,7 @@ using Xunit;
 
 namespace AIChatBotSimple.Tests.Unit;
 
+[Trait("Category", "Unit")]
 public class LogTests
 {
     [Fact]
